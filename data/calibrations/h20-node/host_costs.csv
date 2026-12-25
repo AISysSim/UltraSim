@@ -1,0 +1,200 @@
+category,framework,unit,value
+launch,vllm,aten._log_softmax call,6025
+launch,vllm,aten._softmax call,6025
+launch,vllm,aten._to_copy call,5090
+launch,vllm,aten.addmm call,43440
+launch,vllm,aten.argmax call,10255
+launch,vllm,aten.cat call,5565
+launch,vllm,aten.clone call,6720
+launch,vllm,aten.div_ call,5565
+launch,vllm,aten.exponential_ call,5565
+launch,vllm,aten.gather call,4770
+launch,vllm,aten.ge call,5565
+launch,vllm,aten.mm call,43440
+launch,vllm,aten.sum call,10255
+launch,vllm,inductor_fused_kernel call,5565
+launch,vllm,vllm.moe_forward call,88700
+launch,vllm,vllm.moe_forward_shared call,88700
+launch,vllm,vllm.unified_attention_with_output call,27600
+launch,vllm,vllm.unified_kv_cache_update call,72570
+launch,vllm,vllm.unified_mla_attention_with_output call,190137
+launch,vllm,vllm.unified_mla_kv_cache_update call,95690
+launch,vllm,vllm.v1.sample.rejection_sampler.expand_kernel call,13270
+launch,vllm,vllm.v1.sample.rejection_sampler.rejection_greedy_sample_kernel call,171240
+launch,vllm,vllm.v1.sample.rejection_sampler.rejection_random_sample_kernel call,168240
+launch,vllm,vllm.v1.sample.rejection_sampler.sample_recovered_tokens_kernel call,79320
+launch,vllm,inductor_kernel call,65660
+launch,megatron,tensor,585.6572580645161
+launch,megatron,autograd_pass_start call,469072
+launch,megatron,bias_dropout_add_fused_train call,48060
+launch,megatron,bias_dropout_add_fused_inference call,22140
+launch,megatron,weighted_swiglu call,23430
+launch,megatron,weighted_swiglu_back call,108424
+launch,megatron,framework_forward call,27042
+launch,megatron,framework_backward call,23870
+prepare_inputs,megatron,micro-batch,239022.0
+launch,megatron,byte,3.138322521139074e-05
+launch,megatron,aten._to_copy call,5130
+launch,megatron,elementwise call,6040
+launch,megatron,aten.clone call,9950
+launch,megatron,aten.copy_ call,5140
+launch,megatron,aten.embedding_dense_backward call,30626
+launch,megatron,aten.mm call,12145
+launch,megatron,aten.zero_ call,4575
+launch,megatron,flash_attn._flash_attn_varlen_backward call,111705
+launch,megatron,flash_attn._flash_attn_varlen_forward call,215901
+launch,megatron,transformer_engine_torch.fused_rope_backward call,15911
+launch,megatron,transformer_engine_torch.fused_rope_forward call,13130
+launch,megatron,transformer_engine_torch.generic_gemm call,86644
+launch,megatron,transformer_engine_torch.generic_gemm_nn call,61379
+launch,megatron,transformer_engine_torch.generic_gemm_nt call,24745
+launch,megatron,transformer_engine_torch.multi_tensor_l2norm call,17628.74193548387
+launch,megatron,transformer_engine_torch.rmsnorm_bwd call,71291
+launch,megatron,transformer_engine_torch.rmsnorm_fwd call,70458
+launch,megatron,aten._softmax call,7230
+launch,megatron,aten._softmax_backward_data call,24385
+launch,megatron,aten.sum call,7465
+launch,megatron,aten.topk call,15360
+launch,megatron,transformer_engine.common.triton.permutation._make_chunk_sort_map_kernel call,14524
+launch,megatron,transformer_engine.common.triton.permutation._permute_kernel_backward call,61289
+launch,megatron,transformer_engine.common.triton.permutation._row_id_map_pass_1_kernel call,90299
+launch,megatron,transformer_engine.common.triton.permutation._sort_chunks_by_map_kernel call,24635
+launch,megatron,transformer_engine.common.triton.permutation._unpermute_kernel call,43054
+launch,megatron,transformer_engine.common.triton.permutation._unpermute_kernel_backward call,84918
+launch,megatron,transformer_engine_torch.te_general_grouped_gemm call,22091.5
+launch,megatron,transformer_engine_torch.te_general_grouped_gemm_nn call,18408
+launch,megatron,transformer_engine_torch.te_general_grouped_gemm_nt call,10941
+weight_sync,verl,step,4694.5
+other,verl,call,40627665.36666667
+schedule,vllm,step,112933.0
+schedule,vllm,request,3836.2
+process_outputs,vllm,step,77969.2
+process_outputs,vllm,request,6213.3
+process_outputs,vllm,worker_output_read_call step,6645.781304845009
+process_outputs,vllm,worker_output_read request,232.72793592418412
+prepare_inputs,vllm,step,365801.8
+prepare_inputs,vllm,token,132.2
+prepare_inputs,vllm,request,1739.0
+sample,vllm,step,410132.5
+sample,vllm,request,1432.5
+hand_off,vllm,api_server_ingress request,329030.0
+hand_off,vllm,api_server_ingress token,181.7
+hand_off,vllm,api_server_latency request,1339130.5
+hand_off,vllm,api_server_latency token,119.2
+hand_off,vllm,prefix_cache_block_hash token,187.7
+hand_off,vllm,api_server_egress request,859619.7
+hand_off,vllm,kv_read_start_call step,793354.0
+hand_off,vllm,kv_read_start tensor,14325.66
+prepare_inputs,verl,byte,2.0952645551309836
+prepare_inputs,verl,micro-batch,2686409.1330658128
+prepare_inputs,verl,step,1277401.5
+comm_init,verl,build_process_group weight sync,31088965.0
+comm_init,verl,make_worker_group weight sync,500000.0
+hand_off,verl,assemble_batch prompt,30987.0
+hand_off,verl,assemble_batch_call prompt,159189.0
+hand_off,verl,batch_materialization_call step,61723190.0
+hand_off,verl,cloudpickle_dumps_call prompt,1085800.0
+hand_off,verl,cloudpickle_loads_call prompt,234382.0
+hand_off,verl,message_queue_put_call prompt,5105.0
+hand_off,verl,mq_statistics_call prompt,3549.0
+hand_off,verl,ray_deserialize_call prompt,53683.333333333336
+hand_off,verl,ray_deserialize_call request,147425.5
+hand_off,verl,ray_serialize_call prompt,4484.25
+hand_off,verl,replay_metadata_sync_call step,2521132.0
+hand_off,verl,transfer_queue_client_put_call request,2710000.0
+hand_off,verl,transfer_queue_cpu_count_hold request,6226291.0
+hand_off,verl,transfer_queue_custom_meta request,2310.0
+hand_off,verl,transfer_queue_decode_call request,17198.454545454544
+hand_off,verl,transfer_queue_encode_call request,6404.727272727273
+hand_off,verl,transfer_queue_get tensor,467.85993303571433
+hand_off,verl,transfer_queue_get_call_per_key sample,66844.625
+hand_off,verl,transfer_queue_get_round_trip step,33720000.0
+hand_off,verl,transfer_queue_get_stage step,2650488.0
+hand_off,verl,transfer_queue_non_tensor_pack_call step,73887.0
+hand_off,verl,transfer_queue_non_tensor_pack_call_per_key tensor,8402.75
+hand_off,verl,transfer_queue_pack_call step,214823.0
+hand_off,verl,transfer_queue_pack_call_per_key tensor,1173.9375
+hand_off,verl,transfer_queue_production_status request,63744.0
+hand_off,verl,transfer_queue_put sample,160282.625
+hand_off,verl,transfer_queue_put_call_per_key sample,56281.82916666667
+hand_off,verl,transfer_queue_put_decode_call request,146686.0
+hand_off,verl,transfer_queue_put_encode_call request,13094.0
+hand_off,verl,transfer_queue_put_round_trip step,10562795.0
+hand_off,verl,transfer_queue_put_stage step,3129470.0
+hand_off,verl,transfer_queue_retrieve_meta request,133177.0
+hand_off,verl,transfer_queue_storage_put_alone_call request,305105.0
+memory_transition,megatron,micro_batch_segment_map byte,0.02017287444650081
+memory_transition,megatron,segment_map byte,0.04747055514836868
+memory_transition,verl,copy_params_offload byte,0.008465987905051693
+memory_transition,verl,copy_params_offload_4_ranks byte,0.0121911659325764
+memory_transition,verl,copy_params_offload_8_ranks byte,0.02322114121245821
+memory_transition,verl,copy_params_onload byte,0.002319877192345534
+memory_transition,verl,copy_params_onload_4_ranks byte,0.0011470158851779467
+memory_transition,verl,copy_params_onload_8_ranks byte,0.0013425072256425452
+memory_transition,verl,empty_cache_call transition,39026.33
+memory_transition,verl,eval_onload byte,0.00033513997851614634
+memory_transition,verl,eval_onload_4_ranks byte,0.012923219535188993
+memory_transition,verl,eval_onload_8_ranks byte,0.03183247158456194
+memory_transition,verl,gc_collect_call transition,777363000.0
+memory_transition,verl,ipc_collect_call transition,104636.83
+memory_transition,verl,offload byte,0.006080027882614794
+memory_transition,verl,offload_4_ranks byte,0.02038580103655521
+memory_transition,verl,offload_8_ranks byte,0.03723401246803916
+memory_transition,verl,onload byte,0.0018643434807408335
+memory_transition,verl,onload_4_ranks byte,0.026257131549975
+memory_transition,verl,onload_8_ranks byte,0.0861787758080576
+memory_transition,verl,onload_copy copy,19124.5
+memory_transition,verl,onload_first_copy transition,70058.5
+memory_transition,verl,optimizer_state_offload byte,0.008465987905051693
+memory_transition,verl,optimizer_state_offload_4_ranks byte,0.0121911659325764
+memory_transition,verl,optimizer_state_offload_8_ranks byte,0.02322114121245821
+memory_transition,verl,optimizer_state_onload byte,0.002319877192345534
+memory_transition,verl,optimizer_state_onload_4_ranks byte,0.0011470158851779467
+memory_transition,verl,optimizer_state_onload_8_ranks byte,0.0013425072256425452
+memory_transition,verl,restore_from_cpu byte,0.10060779173946705
+memory_transition,verl,save_to_cpu byte,0.39802441299391395
+memory_transition,vllm,gc_collect_call transition,749800000.0
+memory_transition,vllm,sleep_call transition,480000000.0
+memory_transition,vllm,wake_up_call transition,27809395.0
+optimizer_host,megatron,cpu_adam_step element,0.6058918902087445
+optimizer_host,megatron,cpu_adam_step_call call,105904913.95807123
+optimizer_host,megatron,fused_adam_call step,84800.0
+optimizer_host,megatron,fused_adam_tensor tensor,9812.0
+optimizer_host,megatron,main_gradient_cast tensor,13663.540445486518
+optimizer_host,megatron,model_parameter_copy tensor,24461.6060961313
+other,verl,get_platform_call process,234375000.0
+other,verl,get_platform_hold process,731625000.0
+prepare_inputs,verl,agent_loop_instantiate_call request,1544511.0
+prepare_inputs,verl,balance_batch sample,90388.7265625
+prepare_inputs,verl,balance_batch_call step,138558.0
+prepare_inputs,verl,chat_template_call request,1155148.0
+prepare_inputs,verl,position_ids_call request,44350.5
+prepare_inputs,verl,micro_batch_turnaround micro-batch,19935879.9
+prepare_inputs,verl,prepare_micro_batches_call sample,555759.671875
+prepare_inputs,verl,preprocess_thd_engine_call sample,198554.984375
+prepare_inputs,verl,preprocess_thd_engine_rolled_call sample,199922.23828125
+process_outputs,verl,advantage sample,30224.703125
+process_outputs,verl,advantage_call step,9318938.0
+process_outputs,verl,no_padding_2_padding_call micro-batch,770180.0
+process_outputs,verl,postprocess_batch_func_call micro-batch,1100101.6470588236
+process_outputs,verl,postprocess_thd_engine_call micro-batch,306964.0588235294
+process_outputs,verl,reward_score_call request,460635.5
+process_outputs,verl,teacher_logprobs_call request,2200.0
+process_outputs,verl,tensordict_to_padded_tensor_call micro-batch,215049.0
+process_outputs,verl,trajectory_tensordict_call request,487578.0
+schedule,verl,poll_sleep_call step,2000078868.0
+schedule,verl,prompt_selection_call step,11878.0
+schedule,verl,sampleable_keys_call step,4249.5
+schedule,verl,terminal_eviction_call step,2259.5
+schedule,verl,terminal_eviction_check_call step,7374.5
+weight_sync,verl,nccl_send tensor,2470.170000000002
+weight_sync,verl,parameter_scan tensor,2212.0809371671994
+weight_sync,verl,per_tensor_export tensor,58468.47912029677
+weight_sync,verl,per_tensor_export_4_ranks tensor,88302.3
+weight_sync,verl,per_tensor_export_8_ranks tensor,217231.1
+weight_sync,verl,receive bucket,6241346.122325197
+weight_sync,verl,receive tensor,38972.51800313362
+weight_sync,verl,weight_bucket_metadata bucket,1606666.6666666665
+weight_sync,verl,weight_bucket_send bucket,66960000.0
+weight_sync,verl,weight_consumer tensor,10775.958021943075
+weight_sync,verl,weight_ipc tensor,34920.57764052314

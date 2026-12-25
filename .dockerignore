@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 UltraSim Team
+# SPDX-License-Identifier: Apache-2.0
+
+# The build context is the paths the Dockerfile copies; no submodule or baseline enters it.
+*
+!pyproject.toml
+!uv.lock
+!setup.py
+!README.md
+!LICENSE
+!NOTICE
+!ultrasim
+!data
+!examples
+!tools
+!docker/requirements-full.txt
+!docker/requirements-full-cu13.txt
+**/__pycache__
+**/*.pyc
+**/*.so
+**/*.cubin
+**/*.cubin.key
+**/*.egg-info

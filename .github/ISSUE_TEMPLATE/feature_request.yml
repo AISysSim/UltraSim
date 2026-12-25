@@ -1,0 +1,43 @@
+name: Feature request
+description: Suggest a new capability or an improvement to UltraSim.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the suggestion. Describing the problem first helps us find the right design,
+        which may differ from the first one that comes to mind.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: >
+        What you are trying to simulate or measure, and what stops you today. For example, a
+        topology, collective, model, framework or device that UltraSim does not support.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What you would like UltraSim to do, and how you would use it.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other approaches or workarounds you have tried or thought about.
+  - type: textarea
+    id: validation
+    attributes:
+      label: How to check it
+      description: >
+        A real execution, an ns-3 result or another reference the new behaviour could be checked
+        against, if you have one.
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else
+      description: Links, papers, related issues or other context.

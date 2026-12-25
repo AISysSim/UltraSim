@@ -1,0 +1,65 @@
+name: Bug report
+description: Something in UltraSim fails, crashes or gives a wrong result.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Please do not use this form for a security
+        vulnerability; report one privately from this repository's Security tab.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened
+      description: What went wrong, and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: How to reproduce it
+      description: >
+        The command you ran and the smallest input that shows the problem: an Experiment YAML,
+        with the trace files a chakra_et experiment names. Attach files or paste them here.
+      placeholder: |
+        ultrasim simulate --input experiment.yaml
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The full error message or traceback, or the numbers that look wrong.
+      render: text
+  - type: dropdown
+    id: install
+    attributes:
+      label: Install
+      description: How UltraSim was installed.
+      options:
+        - Full, from Docker (docker build --target full)
+        - Engine, from Docker (docker build --target engine)
+        - Engine, from source (uv sync --locked)
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: The UltraSim commit, and anything else that may matter.
+      value: |
+        - UltraSim commit:
+        - GPU model and count:
+        - NVIDIA driver version:
+        - CUDA toolkit (nvcc --version):
+        - Python version:
+        - OS:
+        - torch / framework versions (full install only):
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else
+      description: Workarounds you found, related issues, or other context.

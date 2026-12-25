@@ -1,0 +1,6 @@
+key,tokens,request_count,flops,moved_bytes,kernel_only_ms,kernel_only_kernel_count,graph_replay_ms,graph_replay_kernel_count
+"[""zero_.default"",[[""tensor"",""bfloat16"",[1235814400],[1]]],[]]",0,0,0,4943257600,0.72781103515625,2,,
+"[""zero_.default"",[[""tensor"",""bfloat16"",[3623878656],[1]]],[]]",0,0,0,14495514624,2.1315908203125,4,,
+"[""zero_.default"",[[""tensor"",""bfloat16"",[394868736],[1]]],[]]",0,0,0,1579474944,0.233087890625,1,,
+"[""zero_.default"",[[""tensor"",""bfloat16"",[4095857664],[1]]],[]]",0,0,0,16383430656,2.4115298356385675,4,,
+"[""zero_.default"",[[""tensor"",""bfloat16"",[776943616],[1]]],[]]",0,0,0,3107774464,0.4571181640625,1,,

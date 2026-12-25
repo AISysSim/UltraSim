@@ -1,0 +1,23 @@
+# One 64 MiB all-reduce over four GPUs of one server, each pair joined by one 900 Gbps wire, read
+# from the Chakra traces examples/chakra_et_all_reduce/all_reduce.<r>.et: each rank's CPU issues a
+# GEMM, the all-reduce of its output, and an add that reads the all-reduce's result.
+hardware:
+  machine:
+    accelerator:
+      compute_capability: "9.0"
+    topology:
+      nodes:
+      - {"id": 0, "type": "gpu", "server": 0}
+      - {"id": 1, "type": "gpu", "server": 0}
+      - {"id": 2, "type": "gpu", "server": 0}
+      - {"id": 3, "type": "gpu", "server": 0}
+      switch_ids: []
+      links:
+      - {"bandwidth": "900Gbps", "dst": 1, "kind": "gpu-gpu", "latency": "200ns", "src": 0}
+      - {"bandwidth": "900Gbps", "dst": 2, "kind": "gpu-gpu", "latency": "200ns", "src": 0}
+      - {"bandwidth": "900Gbps", "dst": 3, "kind": "gpu-gpu", "latency": "200ns", "src": 0}
+      - {"bandwidth": "900Gbps", "dst": 2, "kind": "gpu-gpu", "latency": "200ns", "src": 1}
+      - {"bandwidth": "900Gbps", "dst": 3, "kind": "gpu-gpu", "latency": "200ns", "src": 1}
+      - {"bandwidth": "900Gbps", "dst": 3, "kind": "gpu-gpu", "latency": "200ns", "src": 2}
+chakra_et:
+  prefix: examples/chakra_et_all_reduce/all_reduce

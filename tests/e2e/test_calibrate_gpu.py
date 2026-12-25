@@ -1,0 +1,181 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 UltraSim Team
+# SPDX-License-Identifier: Apache-2.0
+
+"""`ultrasim calibrate --type gpu` on a serving instance (real vLLM, each call replayed on this
+host's GPU), the H20's shipped profiling table read beside it: each command writes one new
+run of the calibration for what the GPU's profiling table lacks, and changes no earlier run."""
+
+import json
+from pathlib import Path
+
+from tests.builders import machine_profile_dir, workload_file
+from ultrasim import calibrate
+from ultrasim.experiment import Experiment
+from ultrasim.frontend.compute_capability import read_host_compute_capability
+from ultrasim.frontend.compute_modeling.pricing import ProfilingTable, list_calibration_runs
+from ultrasim.machine_profile import MachineProfile
+
+ROOT = Path(__file__).resolve().parents[2]
+LLAMA = ROOT / "data/models/llama_3_2_1b.json"
+QWEN3_32B = ROOT / "data/models/qwen3_32b.json"
+GPU_COUNT = 8
+# token budgets past the shipped table's 8,192, so a command always finds calls it lacks
+FIRST_TOKENS, SECOND_TOKENS = 12288, 24576
+
+
+def _build_experiment(
+    tmp_path,
+    machine,
+    batched_tokens: int,
+    compilation: dict,
+    model: Path = LLAMA,
+    tensor_parallel_size: int = 1,
+    max_num_seqs: int = 4,
+    max_model_len: int = 64,
+) -> Experiment:
+    """One instance of `model` at `tensor_parallel_size` scheduling `batched_tokens` a step under
+    vLLM's `compilation_config` `compilation`. A calibration traces every captured size and prices
+    a batch for every KV length and request count, so few captured sizes and low limits keep a test
+    short."""
+    requests = [{"prompt_length": 16 + 8 * index, "response_length": 4} for index in range(4)]
+    return Experiment.from_dict(
+        {
+            "model": str(model),
+            "hardware": {"gpu": "H20", "gpus": GPU_COUNT, "machine_profile": str(machine)},
+            "serving": {
+                "engine": "vllm",
+                "options": {
+                    "tensor_parallel_size": tensor_parallel_size,
+                    "max_model_len": max_model_len,
+                    "max_num_seqs": max_num_seqs,
+                    "max_num_batched_tokens": batched_tokens,
+                    "compilation_config": compilation,
+                    "num_gpu_blocks_override": 4096,
+                },
+                "instances": [{"role": "both", "gpus": list(range(tensor_parallel_size))}],
+            },
+            "workload": {"file": str(workload_file(tmp_path, [{"sequences": requests}]))},
+        }
+    )
+
+
+def _read_files(directory):
+    return {
+        str(path.relative_to(directory)): path.read_bytes()
+        for path in sorted(directory.rglob("*"))
+        if path.is_file()
+    }
+
+
+def _read_points(runs) -> set:
+    """Each (op directory, key template, tokens, requests, mode) that `runs` hold a time of."""
+    table = ProfilingTable.from_run_directories(runs)
+    return {
+        (directory, call.key_template, call.tokens, call.request_count, mode)
+        for directory, calls in table.op_directory_to_calls.items()
+        for call in calls
+        for mode in call.mode_to_ms_and_kernel_count
+    }
+
+
+def _build_machine(tmp_path) -> Path:
+    major, minor = read_host_compute_capability()
+    return machine_profile_dir(
+        tmp_path / "machine",
+        gpu_count=GPU_COUNT,
+        leaf_switch=True,
+        compute_capability=f"{major}.{minor}",
+    )
+
+
+def test_calibrate_gpu_writes_missing_points(tmp_path):
+    machine = _build_machine(tmp_path)
+    out = tmp_path / "calibration"
+    operators = out / "operators" / "h20"
+    # captured up to the shipped table's 8,192 tokens, so every step past it is eager
+    first_experiment, second_experiment = (
+        _build_experiment(tmp_path, machine, tokens, {"cudagraph_capture_sizes": [8, 8192]})
+        for tokens in (FIRST_TOKENS, SECOND_TOKENS)
+    )
+
+    calibrate.calibrate(first_experiment, out)
+    [first] = list_calibration_runs(operators)
+    first_files = _read_files(first)
+
+    calibrate.calibrate(second_experiment, out)
+    second, same_first = list_calibration_runs(operators)
+    assert same_first == first
+    assert _read_files(first) == first_files
+    # the second run holds only points the first run did not
+    first_points, second_points = _read_points([first]), _read_points([second])
+    assert first_points and second_points
+    assert not first_points & second_points
+
+    # a third command finds nothing missing, so it adds no run; reading both runs covers it
+    calibrate.calibrate(second_experiment, out)
+    assert list_calibration_runs(operators) == [second, first]
+    table_runs = MachineProfile.from_path(machine, [out]).list_profiling_runs("h20")
+    assert first_points | second_points <= _read_points(table_runs)
+
+
+def test_calibrate_gpu_profiles_new_attention_layer(tmp_path):
+    # Qwen3-32B at one KV head per query head, an attention layer the shipped table holds no point
+    # of: the command replays a sample of its batches, decodes in graph replay and prefills
+    # kernel-only. A graph replays its batch on caches past twice the L2, so the large KV heads keep
+    # it short
+    config = json.loads(QWEN3_32B.read_text(encoding="utf-8"))
+    model = tmp_path / "qwen3_32b_kv64.json"
+    model.write_text(json.dumps({**config, "num_key_value_heads": 64}), encoding="utf-8")
+    out = tmp_path / "calibration"
+    experiment = _build_experiment(
+        tmp_path,
+        _build_machine(tmp_path),
+        4096,
+        {"cudagraph_capture_sizes": [64, 4096]},
+        model,
+        max_num_seqs=64,
+        max_model_len=1024,
+    )
+
+    calibrate.calibrate(experiment, out)
+
+    [run] = list_calibration_runs(out / "operators" / "h20")
+    attention_points = [
+        (json.loads(key), mode)
+        for directory, key, _, _, mode in _read_points([run])
+        if directory == "vllm.unified_attention_with_output"
+    ]
+    assert {mode for _, mode in attention_points} == {"kernel_only", "graph_replay"}
+    # a loaded server's prefill step runs many decodes beside long chunks: the sample holds such
+    # batches, since a model learned on decodes and lone prefills under-prices them
+    query_lengths = [
+        [query for query, _ in dict(key[-1][1])["sequences"]] for key, _ in attention_points
+    ]
+    assert any(lengths.count(1) >= 32 and max(lengths) >= 512 for lengths in query_lengths)
+
+
+def test_calibrate_gpu_fits_tensor_parallel_token_lines(tmp_path):
+    # Qwen3-32B at tensor parallel 8, compiled, past its largest captured size: each eager step
+    # copies every all-reduce's input, and the fused kernels and that copy are each profiled on a
+    # token line. The shipped table holds this attention layer, so no attention call is replayed,
+    # and holds the fused kernels at some steps only, which must not keep the others off their line
+    out = tmp_path / "calibration"
+    experiment = _build_experiment(
+        tmp_path,
+        _build_machine(tmp_path),
+        2048,
+        {"cudagraph_capture_sizes": [8, 512]},
+        QWEN3_32B,
+        tensor_parallel_size=8,
+    )
+
+    calibrate.calibrate(experiment, out)
+
+    [run] = list_calibration_runs(out / "operators" / "h20")
+    directory_to_calls = ProfilingTable.from_run_directories([run]).op_directory_to_calls
+    fused = directory_to_calls.get("inductor_fused_kernel", [])
+    assert fused and all("$" in call.key_template for call in fused)
+    copy = '["tensor","uint8",["$(10240 * T)"],[1]]'
+    assert {call.key_template for call in directory_to_calls.get("aten.copy_", [])} == {
+        f'["copy_.default",[{copy},{copy}],[]]'
+    }

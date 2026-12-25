@@ -1,0 +1,7 @@
+key,tokens,request_count,flops,moved_bytes,kernel_only_ms,kernel_only_kernel_count,graph_replay_ms,graph_replay_kernel_count
+"[""transformer_engine_torch.rmsnorm_fwd"",[[""tensor"",""bfloat16"",[1024,2048],[2048,1]],[""tensor"",""bfloat16"",[2048],[1]],1e-05,null,null,[""object"",""DType"",""kBFloat16""],0,false],[]]",0,0,0,8396800,0.004416,1,,
+"[""transformer_engine_torch.rmsnorm_fwd"",[[""tensor"",""bfloat16"",[10256,128],[128,1]],[""tensor"",""bfloat16"",[128],[1]],1e-06,null,null,[""object"",""DType"",""kBFloat16""],0,false],[]]",0,0,0,5292352,0.00489599609375,1,,
+"[""transformer_engine_torch.rmsnorm_fwd"",[[""tensor"",""bfloat16"",[1282,2048],[2048,1]],[""tensor"",""bfloat16"",[2048],[1]],1e-06,null,null,[""object"",""DType"",""kBFloat16""],0,false],[]]",0,0,0,10511368,0.0052,1,,
+"[""transformer_engine_torch.rmsnorm_fwd"",[[""tensor"",""bfloat16"",[2564,2048],[2048,1]],[""tensor"",""bfloat16"",[2048],[1]],1e-06,null,null,[""object"",""DType"",""kBFloat16""],0,false],[]]",0,0,0,21018640,0.0074560546875,1,,
+"[""transformer_engine_torch.rmsnorm_fwd"",[[""tensor"",""bfloat16"",[41024,128],[128,1]],[""tensor"",""bfloat16"",[128],[1]],1e-06,null,null,[""object"",""DType"",""kBFloat16""],0,false],[]]",0,0,0,21168640,0.01264,1,,
+"[""transformer_engine_torch.rmsnorm_fwd"",[[""tensor"",""bfloat16"",[82048,128],[128,1]],[""tensor"",""bfloat16"",[128],[1]],1e-06,null,null,[""object"",""DType"",""kBFloat16""],0,false],[]]",0,0,0,42337024,0.02380810546875,1,,

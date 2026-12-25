@@ -1,0 +1,28 @@
+# The quick-start sweep: tp1_1gpu_1srv.yaml at two values of vLLM's max_num_seqs.
+model: data/models/qwen3_8b.json
+hardware:
+  gpu: H20
+  gpus: 8
+  machine_profile: data/machine_profiles/h20-node
+  calibrations: [data/calibrations/h20-node]
+serving:
+  engine: vllm
+  options:
+    tensor_parallel_size: 1
+    max_model_len: 4096
+    max_num_seqs: 256
+    max_num_batched_tokens: 8192
+    enable_chunked_prefill: true
+    enable_prefix_caching: false
+    async_scheduling: false
+    num_gpu_blocks_override: 31283
+  instances:
+  - role: both
+    gpus: [0]
+workload:
+  file: examples/workloads/burst_16_seed0.json
+  sampling:
+    temperature: 0.0
+sweep:
+  grid:
+    serving.options.max_num_seqs: [4, 16]

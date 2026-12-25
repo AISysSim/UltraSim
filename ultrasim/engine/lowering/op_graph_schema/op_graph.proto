@@ -1,0 +1,170 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 UltraSim Team
+// SPDX-License-Identifier: Apache-2.0
+
+// An `OpGraph`: every rank's operations of one workload, with their durations, hardware
+// resources and dependencies.
+//
+// The module op_graph_pb2.py is generated, from the repository root, by
+//   python -m grpc_tools.protoc -I. --python_out=. ultrasim/engine/lowering/op_graph_schema/op_graph.proto
+// with grpcio-tools 1.85.1 in a scratch venv. Its protoc writes "Protobuf Python Version:
+// 7.35.1" into the module, so the module imports under protobuf 7.35.1 or later.
+
+syntax = "proto3";
+
+package ultrasim.op_graph;
+
+// One workload is one stream of varint-delimited `Record` messages, in this order:
+//   1. one `header` record;
+//   2. every `collective` record, then every `message` record;
+//   3. for each rank in rank order: one `rank_marker` record that names the rank, then the
+//      `operation` records of that rank in list order.
+// A `Record` with a `oneof` is the framing because a stream entry then says its own kind: a
+// hand-written C++ decoder reads one varint length and one `Record`, then switches on `entry`.
+// The `rank_marker` says which rank an operation belongs to, and it keeps a rank with no
+// operations in the stream. It costs one record a rank, where a rank field on every
+// `Operation` would cost bytes on every operation.
+// The index of a `Collective` is the count of `collective` records before it, and the index of
+// a `Message` is the count of `message` records before it.
+message Record {
+  oneof entry {
+    // The workload header. Exactly one, and the first record.
+    Header header = 1;
+    // One collective call.
+    Collective collective = 2;
+    // One point-to-point message.
+    Message message = 3;
+    // The rank whose `operation` records follow, up to the next marker or the end of the
+    // stream. The markers count 0, 1, 2, ... in order.
+    uint32 rank_marker = 4;
+    // The next operation of the rank that the latest `rank_marker` names.
+    Operation operation = 5;
+  }
+}
+
+// What the workload states before any operation.
+message Header {
+  // The count of ranks, one operation list each.
+  uint32 rank_count = 1;
+  // The process groups of the collectives. A `Collective.group` is an index into this list.
+  repeated RankGroup groups = 2;
+}
+
+// The ranks of one process group.
+message RankGroup {
+  // The member ranks of the group, in the group's own order.
+  repeated uint32 ranks = 1;
+}
+
+// The kind of a collective. The zero value is "not stated" and the decoder refuses it.
+enum CollectiveKind {
+  COLLECTIVE_KIND_UNSPECIFIED = 0;
+  COLLECTIVE_KIND_ALL_REDUCE = 1;
+  COLLECTIVE_KIND_ALL_GATHER = 2;
+  COLLECTIVE_KIND_REDUCE_SCATTER = 3;
+  COLLECTIVE_KIND_ALL_TO_ALL = 4;
+  COLLECTIVE_KIND_BROADCAST = 5;
+}
+
+// One collective call: the same call for every rank of its group. Each rank of the group
+// launches it once, with a `collective` operation.
+message Collective {
+  // What the call does.
+  CollectiveKind kind = 1;
+  // The message size of the call, in bytes.
+  uint64 bytes = 2;
+  // The index of the call's process group in `Header.groups`.
+  uint32 group = 3;
+  // The root rank of a broadcast: a rank, not a position in the group. Set on a broadcast
+  // only; unset and 0 are different.
+  optional uint32 root = 4;
+  // The bytes each member sends to each member of an all-to-all: a row-major matrix of the
+  // group's size by its size. Empty: every member sends an equal share. Set on an
+  // all-to-all only.
+  repeated uint64 split_bytes = 5;
+  // True when the call is vLLM's own all-reduce (its custom all-reduce, then NCCL), which
+  // the lowering prices from vLLM's measured rows. A fact of the workload.
+  bool uses_vllm_all_reduce = 6;
+  // The time of an eager vLLM step's copy of the call's input into its IPC buffer, in
+  // nanoseconds. Set only on a call with `uses_vllm_all_reduce`; unset and 0 are different.
+  optional uint64 custom_input_copy_ns = 7;
+}
+
+// One point-to-point message. Its source rank has one `send` operation for it and its
+// destination rank has one `receive` operation for it.
+message Message {
+  // The rank that sends the message.
+  uint32 source = 1;
+  // The rank that receives the message.
+  uint32 destination = 2;
+  // The size of the message, in bytes.
+  uint64 bytes = 3;
+}
+
+// What kind of hardware resource runs an operation. The zero value is "not stated" and the
+// decoder refuses it.
+enum HardwareKind {
+  HARDWARE_KIND_UNSPECIFIED = 0;
+  HARDWARE_KIND_CPU = 1;
+  HARDWARE_KIND_GPU = 2;
+}
+
+// The lane an operation runs on. A lane runs one operation at a time, in list order.
+message HardwareResource {
+  // The CPU or the GPU of the rank.
+  HardwareKind kind = 1;
+  // The lane of that kind. A number that names a lane; the numbers need not be dense.
+  uint32 lane = 2;
+}
+
+// Run time on a lane, for a fixed duration.
+message Compute {
+  // How long the operation holds its lane, in nanoseconds. A host cost and a host sync are a
+  // `Compute` on a `CPU` lane.
+  uint64 duration_ns = 1;
+}
+
+// Finish when every named launch has finished. The operation holds no lane.
+message Wait {
+  // The positions, in this rank's operation list, of the launches to wait for: each a
+  // `collective` operation, which finishes when its collective call finishes on this rank, or a
+  // `send` operation, which finishes when the message's last packet has left the source NIC.
+  repeated uint32 launches = 1;
+}
+
+// Send one point-to-point message.
+message Send {
+  // The index of the message.
+  uint32 message = 1;
+  // The latency of the message's launch, in nanoseconds. Unset: the direct latency of the
+  // source and destination pair; unset and 0 are different.
+  optional uint64 launch_latency_ns = 2;
+}
+
+// One operation of one rank. The rank names it by its position in that rank's operation list,
+// from 0, and (rank, position) names it in the workload.
+message Operation {
+  // A short label for a refusal message to name the operation; never empty.
+  string name = 1;
+  // The lane that runs the operation.
+  HardwareResource hardware_resource = 2;
+  // The positions of the operations that must finish before this one starts. Each is an
+  // earlier position of the same rank. A collective operation and a send operation are
+  // launches, so a position of one means "after the launch", not "after it finishes"; a `wait`
+  // on it follows its finish.
+  repeated uint32 after = 3;
+  // What the operation does; exactly one is set.
+  oneof action {
+    // Hold the lane for a duration.
+    Compute compute = 4;
+    // Launch a collective call: the index of its `Collective`. The operation holds its lane
+    // until the collective finishes.
+    uint32 collective = 5;
+    // Wait for launches to finish.
+    Wait wait = 6;
+    // Send a message. The operation is the send's launch, and it holds its lane until the send
+    // finishes: when the message's last packet has left the source NIC.
+    Send send = 7;
+    // Receive a message: the index of its `Message`. The operation holds no lane.
+    uint32 receive = 8;
+  }
+}

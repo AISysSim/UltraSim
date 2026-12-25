@@ -1,0 +1,41 @@
+{
+  "nccl_connect_bytes": {
+    "2": 509607936,
+    "4": 509607936,
+    "8": 509607936
+  },
+  "expert_parallel_bytes": 6225920,
+  "cuda_graph_bytes": {
+    "graph": 98860,
+    "kernel_node": 10240,
+    "profile_end": 20971520
+  },
+  "kernel_image_bytes": {
+    "aten._log_softmax": 0,
+    "aten._softmax": 0,
+    "aten._to_copy": 0,
+    "aten.addmm": 0,
+    "aten.argmax": 0,
+    "aten.cat": 0,
+    "aten.clone": 0,
+    "aten.div_": 0,
+    "aten.exponential_": 0,
+    "aten.gather": 0,
+    "aten.ge": 0,
+    "aten.mm": 69206016,
+    "aten.sum": 0,
+    "inductor_fused_kernel": 0,
+    "vllm.model_executor.layers.fused_moe.router.routing_simulator_router.RoutingSimulator.simulate_routing": 0,
+    "vllm.moe_forward": 0,
+    "vllm.moe_forward_shared": 0,
+    "vllm.unified_attention_with_output": 0,
+    "vllm.unified_kv_cache_update": 0,
+    "vllm.unified_mla_attention_with_output": 138412032,
+    "vllm.unified_mla_kv_cache_update": 0,
+    "vllm.v1.sample.rejection_sampler.expand_kernel": 0,
+    "vllm.v1.sample.rejection_sampler.rejection_greedy_sample_kernel": 0,
+    "vllm.v1.sample.rejection_sampler.rejection_random_sample_kernel": 0,
+    "vllm.v1.sample.rejection_sampler.sample_recovered_tokens_kernel": 0
+  },
+  "trainer_non_torch_bytes": 6743098655
+}

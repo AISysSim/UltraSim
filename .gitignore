@@ -1,0 +1,45 @@
+## Python
+*.pyc
+__pycache__
+*.egg-info/
+
+## IDE
+.idea/
+.vscode/
+
+## Build + installation data
+build/
+dist/
+*.so
+
+# The kernel's cubin and the record of the inputs it was built from
+*.cubin
+*.cubin.key
+
+# Release assets a benchmark topic downloads; they are not in the tree.
+artifacts/benchmarks/*/assets/
+
+# The results a simulation writes, by default and in the README's examples
+/runs/
+
+# Per-machine environment settings; never committed.
+.env
+
+# Per-machine agent instructions; no other checkout shares them.
+CLAUDE.local.md
+
+## virtual envs
+venv
+.venv
+uv.toml
+
+artifacts/benchmarks/baselines/ns3/simai-staged.tar.gz
+
+artifacts/benchmarks/baselines/staging/
+artifacts/benchmarks/results/
+.DS_Store
+battery_failed.json
+
+## Agent work
+# Agent output is temporary: each checkout keeps its own, and git tracks none of it.
+/.agent_space/

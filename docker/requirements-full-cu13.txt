@@ -1,0 +1,12 @@
+# Written by hand: the CUDA 13 builds of the packages requirements-full.txt leaves out, for the NGC
+# PyTorch container the Dockerfile's `full` stage builds on. vLLM's PyPI wheel is CUDA 12; this is
+# the CUDA 13.0 wheel of the same release. megatron.core imports flashinfer's cute_dsl, which needs
+# the CUTLASS DSL libraries of the container's CUDA.
+vllm @ https://github.com/vllm-project/vllm/releases/download/v0.18.1/vllm-0.18.1%2Bcu130-cp38-abi3-manylinux_2_35_x86_64.whl \
+    --hash=sha256:365a34b96031261173eaa24f8618303f2266e6c8dc904ce0440a08e37ecda0c0
+nvidia-cutlass-dsl-libs-cu13==4.8.1 \
+    --hash=sha256:50191a381d8cc1393373ae0bc879b0aefa9a256c23c22d4fa1c2fe3dfe57bc90 \
+    --hash=sha256:e0637fc7ec1f119cf88fc42d5007c77f76f527cb820920e47665bc193b78b0be
+cuda-bindings==13.1.1 \
+    --hash=sha256:25785d1a3cdcd98f151240fd5efd025609319a6720a217dee2a929241749d488 \
+    --hash=sha256:5837f5ea422c5653626dcfe22e9ab68142cd19af9e67a226100f224cc25a1b99

@@ -1,0 +1,180 @@
+UltraSim
+Copyright (c) 2026 UltraSim Team
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repository includes or adapts the following third-party material.
+
+1. Collective tables derived from AIConfigurator (Apache-2.0)
+   data/collective_tables/
+   SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+   Source: https://github.com/ai-dynamo/aiconfigurator
+   The license text is data/collective_tables/LICENSE; data/collective_tables/NOTICE lists the source files and
+   the changes.
+
+2. Files adapted from PyTorch (BSD-3-Clause)
+   ultrasim/frontend/fake_collectives.py
+     adapted from torch/distributed/_tools/fake_collectives.py, Copyright (c) Meta Platforms, Inc. and affiliates
+   ultrasim/frontend/memory/tracker.py
+     migrated from torch/distributed/_tools/mem_tracker.py at commit 08d8c569422ce8058f89d6cfb6735b7c16233aad,
+     Copyright PyTorch contributors
+   ultrasim/frontend/compute_modeling/aten_ops.py
+     adapted from torch 2.10.0 torch/utils/flop_counter.py, Copyright PyTorch contributors
+   Source: https://github.com/pytorch/pytorch
+   License: "PyTorch" under "License texts" below.
+
+3. Model configs (data/models/)
+   The model configs under data/models/ are copied from their Hugging Face repositories. The sources are
+   in data/models/README.md.
+
+4. Execution-trace schema from MLCommons Chakra (Apache-2.0)
+   ultrasim/engine/lowering/chakra_schema/et_def.proto
+     copied from schema/protobuf/et_def.proto at commit a1120ddcb50bb3f436a94c8abb40654907f263a6; only the
+     header is changed
+   ultrasim/engine/lowering/chakra_schema/et_def_pb2.py is generated from it by protoc.
+   Source: https://github.com/mlcommons/chakra
+
+5. NCCL's tuning model (BSD-3-Clause)
+   ultrasim/engine/lowering/nccl_tuner.cc
+     adapted from NCCL 2.27.3 src/graph/tuning.cc: its constant tables and its algorithm and protocol model,
+     Copyright (c) 2016-2022, NVIDIA CORPORATION. All rights reserved.
+   Source: https://github.com/NVIDIA/nccl
+   License: "NCCL" under "License texts" below.
+
+6. Collective flow model from SimCCL and NCCL (Apache-2.0)
+   ultrasim/engine/lowering/flow_model.cc
+     its ring flow model is adapted from SimCCL src/mock/v2.20/MockNcclGroup.cc,
+     Copyright (c) 2024, Alibaba Group (Apache-2.0, see LICENSE)
+     its trees across servers are adapted from NCCL 2.27.3 src/graph/trees.cc and src/graph/connect.cc,
+     Copyright (c) 2016-2020, NVIDIA CORPORATION. All rights reserved. (BSD-3-Clause)
+   Source: https://github.com/aliyun/SimCCL and https://github.com/NVIDIA/nccl
+   License: LICENSE for the SimCCL part; "NCCL" under "License texts" below for the NCCL part.
+
+License texts
+
+==================== PyTorch ====================
+
+From PyTorch:
+
+Copyright (c) 2016-     Facebook, Inc            (Adam Paszke)
+Copyright (c) 2014-     Facebook, Inc            (Soumith Chintala)
+Copyright (c) 2011-2014 Idiap Research Institute (Ronan Collobert)
+Copyright (c) 2012-2014 Deepmind Technologies    (Koray Kavukcuoglu)
+Copyright (c) 2011-2012 NEC Laboratories America (Koray Kavukcuoglu)
+Copyright (c) 2011-2013 NYU                      (Clement Farabet)
+Copyright (c) 2006-2010 NEC Laboratories America (Ronan Collobert, Leon Bottou, Iain Melvin, Jason Weston)
+Copyright (c) 2006      Idiap Research Institute (Samy Bengio)
+Copyright (c) 2001-2004 Idiap Research Institute (Ronan Collobert, Samy Bengio, Johnny Mariethoz)
+
+From Caffe2:
+
+Copyright (c) 2016-present, Facebook Inc. All rights reserved.
+
+All contributions by Facebook:
+Copyright (c) 2016 Facebook Inc.
+
+All contributions by Google:
+Copyright (c) 2015 Google Inc.
+All rights reserved.
+
+All contributions by Yangqing Jia:
+Copyright (c) 2015 Yangqing Jia
+All rights reserved.
+
+All contributions by Kakao Brain:
+Copyright 2019-2020 Kakao Brain
+
+All contributions by Cruise LLC:
+Copyright (c) 2022 Cruise LLC.
+All rights reserved.
+
+All contributions by Tri Dao:
+Copyright (c) 2024 Tri Dao.
+All rights reserved.
+
+All contributions by Arm:
+Copyright (c) 2021, 2023-2025 Arm Limited and/or its affiliates
+
+All contributions from Caffe:
+Copyright(c) 2013, 2014, 2015, the respective contributors
+All rights reserved.
+
+All other contributions:
+Copyright(c) 2015, 2016 the respective contributors
+All rights reserved.
+
+Caffe2 uses a copyright model similar to Caffe: each contributor holds
+copyright over their contributions to Caffe2. The project versioning records
+all such contribution and copyright details. If a contributor wants to further
+mark their specific copyright on a particular contribution, they should
+indicate their copyright solely in the commit message of the change when it is
+committed.
+
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+3. Neither the names of Facebook, Deepmind Technologies, NYU, NEC Laboratories America
+   and IDIAP Research Institute nor the names of its contributors may be
+   used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+==================== NCCL ====================
+
+ Copyright (c) 2015-2020, NVIDIA CORPORATION. All rights reserved.
+
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions
+ are met:
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+  * Neither the name of NVIDIA CORPORATION, Lawrence Berkeley National
+    Laboratory, the U.S. Department of Energy, nor the names of their
+    contributors may be used to endorse or promote products derived
+    from this software without specific prior written permission.
+
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY
+ EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+ CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+ EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+ PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+ OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+ The U.S. Department of Energy funded the development of this software
+ under subcontract 7078610 with Lawrence Berkeley National Laboratory.
+
+
+This code also includes files from the NVIDIA Tools Extension SDK project.
+
+See:
+
+   https://github.com/NVIDIA/NVTX
+
+for more information and license details.

@@ -1,0 +1,9 @@
+# 16 servers of 8 GPUs: GPU r of every server of a group of 8 servers is on the group's leaf r.
+shape: rail_optimized
+servers: 16
+gpus_per_server: 8
+servers_per_leaf: 8
+spines: 4
+scale_up: {bandwidth: 3600Gbps, latency: 0.0002ms}
+gpu_leaf: {bandwidth: 400Gbps, latency: 0.001ms}
+leaf_spine: {bandwidth: 400Gbps, latency: 0.001ms}

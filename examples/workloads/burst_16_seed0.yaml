@@ -1,0 +1,7 @@
+# burst_16_seed0.json: python -m tools.workload_generator --spec examples/workloads/burst_16_seed0.yaml --out examples/workloads/burst_16_seed0.json
+sequences: 16
+seed: 0
+lengths:
+  prompt: {distribution: lognormal, median: 512, sigma: 0.8, clip: [16, 2048]}
+  output: {distribution: lognormal, median: 128, sigma: 1.0, clip: [16, 2048]}
+arrivals: {process: burst}

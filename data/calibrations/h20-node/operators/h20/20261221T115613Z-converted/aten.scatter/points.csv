@@ -1,0 +1,4 @@
+key,tokens,request_count,flops,moved_bytes,kernel_only_ms,kernel_only_kernel_count,graph_replay_ms,graph_replay_kernel_count
+"[""scatter.src"",[[""tensor"",""bfloat16"",[2564,128],[128,1]],1,[""tensor"",""int64"",[2564,8],[8,1]],[""tensor"",""bfloat16"",[2564,8],[8,1]]],[]]",0,0,0,1517888,0.009248046875,2,,
+"[""scatter.value"",[[""tensor"",""int32"",[1282,128],[128,1]],1,[""tensor"",""int64"",[1282,8],[8,1]],1],[]]",0,0,0,1394816,0.009248046875,2,,
+"[""scatter.value"",[[""tensor"",""int32"",[2564,128],[128,1]],1,[""tensor"",""int64"",[2564,8],[8,1]],1],[]]",0,0,0,2789632,0.01011181640625,2,,

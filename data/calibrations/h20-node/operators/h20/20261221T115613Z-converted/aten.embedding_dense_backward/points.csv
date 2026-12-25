@@ -1,0 +1,4 @@
+key,tokens,request_count,flops,moved_bytes,kernel_only_ms,kernel_only_kernel_count,graph_replay_ms,graph_replay_kernel_count
+"[""embedding_dense_backward.default"",[[""tensor"",""bfloat16"",[1,1024,2048],[2048,2048,1]],[""tensor"",""int64"",[1,1024],[1024,1]],128256,-1,false],[]]",0,0,0,529539072,0.20963427734375,2,,
+"[""embedding_dense_backward.default"",[[""tensor"",""bfloat16"",[1,5128,2048],[10502144,2048,1]],[""tensor"",""int64"",[1,5128],[5128,1]],37984,-1,false],[]]",0,0,0,176627776,0.30117441276115187,22,,
+"[""embedding_dense_backward.default"",[[""tensor"",""bfloat16"",[1,5128,2048],[10502144,2048,1]],[""tensor"",""int64"",[1,5128],[5128,1]],75968,-1,false],[]]",0,0,0,332210240,0.42745703125,31,,

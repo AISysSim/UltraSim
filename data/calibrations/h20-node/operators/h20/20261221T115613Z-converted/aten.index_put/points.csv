@@ -1,0 +1,2 @@
+key,tokens,request_count,flops,moved_bytes,kernel_only_ms,kernel_only_kernel_count,graph_replay_ms,graph_replay_kernel_count
+"[""index_put.default"",[[""tensor"",""bfloat16"",[1,5128,2048],[2048,2048,1]],[[""tensor"",""bool"",[1,5128],[5128,1]]],[""tensor"",""bfloat16"",[],[]]],[]]",0,0,0,42013706,0.07468896484375,8,,

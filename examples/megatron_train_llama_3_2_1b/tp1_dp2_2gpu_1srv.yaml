@@ -1,0 +1,18 @@
+# Training of Llama 3.2 1B with Megatron at data parallel 2, on 2 H20 GPUs of 1 server:
+# one step of 4 sequences of 1,024 tokens.
+model: data/models/llama_3_2_1b.json
+hardware:
+  gpu: H20
+  gpus: 2
+  machine_profile: data/machine_profiles/h20-node
+  calibrations: [data/calibrations/h20-node]
+training:
+  engine: megatron
+  options:
+    tensor_model_parallel_size: 1
+    pipeline_model_parallel_size: 1
+    global_batch_size: 4
+    micro_batch_size: 1
+  gpus: [0, 1]
+workload:
+  file: examples/workloads/train_1024_4.json

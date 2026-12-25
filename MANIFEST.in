@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 UltraSim Team
+# SPDX-License-Identifier: Apache-2.0
+
+# The package's part of data/, which setup.py's BuildPy copies into the wheel as ultrasim/data: a
+# wheel built from the sdist needs it.
+graft data/calibrations
+graft data/collective_tables
+graft data/models
+graft data/machine_profiles

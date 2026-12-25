@@ -1,0 +1,3 @@
+key,tokens,request_count,flops,moved_bytes,kernel_only_ms,kernel_only_kernel_count,graph_replay_ms,graph_replay_kernel_count
+"[""topk.default"",[[""tensor"",""bfloat16"",[1282,128],[128,1]],8,1],[]]",0,0,0,430752,0.022567999999999998,2,,
+"[""topk.default"",[[""tensor"",""bfloat16"",[2564,128],[128,1]],8,1],[]]",0,0,0,861504,0.0356162109375,2,,

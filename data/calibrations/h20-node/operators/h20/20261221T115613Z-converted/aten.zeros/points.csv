@@ -1,0 +1,5 @@
+key,tokens,request_count,flops,moved_bytes,kernel_only_ms,kernel_only_kernel_count,graph_replay_ms,graph_replay_kernel_count
+"[""zeros.default"",[[1282,128]],[[""dtype"",""bfloat16""],[""layout"",""strided""],[""device"",""cuda:0""]]]",0,0,0,328192,0.0011198106543235467,1,,
+"[""zeros.default"",[[1]],[[""dtype"",""int32""],[""device"",""cuda""],[""pin_memory"",false]]]",0,0,0,4,0.0009599609375,1,,
+"[""zeros.default"",[[2564,128]],[[""dtype"",""bfloat16""],[""layout"",""strided""],[""device"",""cuda:0""]]]",0,0,0,656384,0.00127978515625,1,,
+"[""zeros.default"",[[2564,257]],[[""dtype"",""int32""],[""layout"",""strided""],[""device"",""cuda:0""]]]",0,0,0,2635792,0.001759765625,1,,

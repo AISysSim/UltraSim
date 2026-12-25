@@ -1,0 +1,3 @@
+key,tokens,request_count,flops,moved_bytes,kernel_only_ms,kernel_only_kernel_count,graph_replay_ms,graph_replay_kernel_count
+"[""fused_weight_gradient_mlp_cuda.wgrad_gemm_accum_fp16"",[[""tensor"",""bfloat16"",[1024,2048],[2048,1]],[""tensor"",""bfloat16"",[1024,128256],[128256,1]],[""tensor"",""bfloat16"",[128256,2048],[2048,1]]],[]]",0,0,537944653824,792199168,3.80586083984375,2,,
+"[""fused_weight_gradient_mlp_cuda.wgrad_gemm_accum_fp16"",[[""tensor"",""bfloat16"",[5128,2048],[2048,1]],[""tensor"",""bfloat16"",[5128,75968],[75968,1]],[""tensor"",""bfloat16"",[75968,2048],[2048,1]]],[]]",0,0,1595653750784,1111297024,11.41819873046875,2,,

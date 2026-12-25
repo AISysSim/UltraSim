@@ -1,0 +1,25 @@
+# Training of Qwen3-32B with Megatron at TP 8 and data parallel 2, on 16 H20 GPUs of 2 servers:
+# 4 steps of 32 sequences of 2,564 tokens, in micro-batches of 2.
+model: data/models/qwen3_32b.json
+hardware:
+  gpu: H20
+  gpus: 16
+  machine_profile: data/machine_profiles/h20-4srv-200g
+  calibrations: [data/calibrations/h20-node]
+training:
+  engine: megatron
+  options:
+    tensor_model_parallel_size: 8
+    pipeline_model_parallel_size: 1
+    global_batch_size: 32
+    micro_batch_size: 2
+    apply_rope_fusion: true
+    masked_softmax_fusion: true
+    bias_activation_fusion: true
+    bias_dropout_fusion: true
+    gradient_accumulation_fusion: true
+    persist_layer_norm: true
+    sequence_parallel: true
+  gpus: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+workload:
+  file: examples/workloads/train_2564_32_steps_4.json

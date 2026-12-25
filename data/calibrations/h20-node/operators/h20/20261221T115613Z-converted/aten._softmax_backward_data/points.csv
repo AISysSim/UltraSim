@@ -1,0 +1,2 @@
+key,tokens,request_count,flops,moved_bytes,kernel_only_ms,kernel_only_kernel_count,graph_replay_ms,graph_replay_kernel_count
+"[""_softmax_backward_data.default"",[[""tensor"",""float32"",[2564,8],[8,1]],[""tensor"",""float32"",[2564,8],[8,1]],-1,""float32""],[]]",0,0,0,246144,0.0027841796875,2,,

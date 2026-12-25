@@ -1,0 +1,163 @@
+{
+  "format": "ultrasim.config.v1",
+  "machine": {
+    "metadata": {
+      "topology": "single-plane",
+      "source_template": "analysis_template",
+      "num_nodes": 1,
+      "num_gpus": 8,
+      "num_gpus_per_node": 8,
+      "num_leaf_switch": 1,
+      "num_dimensions": 1,
+      "astra_ns3": {
+        "node_count": 9,
+        "switch_count": 1,
+        "link_count": 8
+      }
+    },
+    "accelerator": {
+      "peak_tflops_mm": 148,
+      "peak_tflops_math": 44,
+      "peak_memory_bandwidth_GBps": 4000,
+      "peak_tflops_mm_fp8": 296,
+      "gpu_memory_bytes": 102010781696,
+      "compute_capability": "9.0",
+      "multiprocessor_count": 78
+    },
+    "topology": {
+      "nodes": [
+        {
+          "id": 0,
+          "type": "gpu",
+          "server": 0,
+          "local_index": 0,
+          "gpu_type": "H20"
+        },
+        {
+          "id": 1,
+          "type": "gpu",
+          "server": 0,
+          "local_index": 1,
+          "gpu_type": "H20"
+        },
+        {
+          "id": 2,
+          "type": "gpu",
+          "server": 0,
+          "local_index": 2,
+          "gpu_type": "H20"
+        },
+        {
+          "id": 3,
+          "type": "gpu",
+          "server": 0,
+          "local_index": 3,
+          "gpu_type": "H20"
+        },
+        {
+          "id": 4,
+          "type": "gpu",
+          "server": 0,
+          "local_index": 4,
+          "gpu_type": "H20"
+        },
+        {
+          "id": 5,
+          "type": "gpu",
+          "server": 0,
+          "local_index": 5,
+          "gpu_type": "H20"
+        },
+        {
+          "id": 6,
+          "type": "gpu",
+          "server": 0,
+          "local_index": 6,
+          "gpu_type": "H20"
+        },
+        {
+          "id": 7,
+          "type": "gpu",
+          "server": 0,
+          "local_index": 7,
+          "gpu_type": "H20"
+        },
+        {
+          "id": 8,
+          "type": "leaf_switch",
+          "local_index": 0
+        }
+      ],
+      "switch_ids": [
+        8
+      ],
+      "links": [
+        {
+          "src": 0,
+          "dst": 8,
+          "kind": "gpu-leaf",
+          "bandwidth": "400Gbps",
+          "latency": "0.0005ms",
+          "error_rate": "0"
+        },
+        {
+          "src": 1,
+          "dst": 8,
+          "kind": "gpu-leaf",
+          "bandwidth": "400Gbps",
+          "latency": "0.0005ms",
+          "error_rate": "0"
+        },
+        {
+          "src": 2,
+          "dst": 8,
+          "kind": "gpu-leaf",
+          "bandwidth": "400Gbps",
+          "latency": "0.0005ms",
+          "error_rate": "0"
+        },
+        {
+          "src": 3,
+          "dst": 8,
+          "kind": "gpu-leaf",
+          "bandwidth": "400Gbps",
+          "latency": "0.0005ms",
+          "error_rate": "0"
+        },
+        {
+          "src": 4,
+          "dst": 8,
+          "kind": "gpu-leaf",
+          "bandwidth": "400Gbps",
+          "latency": "0.0005ms",
+          "error_rate": "0"
+        },
+        {
+          "src": 5,
+          "dst": 8,
+          "kind": "gpu-leaf",
+          "bandwidth": "400Gbps",
+          "latency": "0.0005ms",
+          "error_rate": "0"
+        },
+        {
+          "src": 6,
+          "dst": 8,
+          "kind": "gpu-leaf",
+          "bandwidth": "400Gbps",
+          "latency": "0.0005ms",
+          "error_rate": "0"
+        },
+        {
+          "src": 7,
+          "dst": 8,
+          "kind": "gpu-leaf",
+          "bandwidth": "400Gbps",
+          "latency": "0.0005ms",
+          "error_rate": "0"
+        }
+      ]
+    }
+  },
+  "payload_mtu_bytes": 4096
+}

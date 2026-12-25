@@ -1,0 +1,23 @@
+#!/bin/sh
+# Refuses a commit whose staged files fail scripts/lint.sh, or that stages an AGENTS.md over 200 lines
+# or a document of .agents/docs over 300. A tree that holds an export check runs it on the staged changes.
+root=$(git rev-parse --show-toplevel)
+
+status=0
+export_check="$root/scripts/copybara/refuse_private_hosts.sh"
+if [ -x "$export_check" ]; then
+  "$export_check" || status=1
+fi
+
+"$root/scripts/lint.sh" || status=1
+
+for doc in $(git diff --cached --name-only --diff-filter=ACMR -- AGENTS.md ':(glob)**/AGENTS.md' '.agents/docs/*.md'); do
+  limit=300
+  [ "$(basename "$doc")" = "AGENTS.md" ] && limit=200
+  lines=$(git show ":$doc" | wc -l | tr -d ' ')
+  if [ "$lines" -gt "$limit" ]; then
+    echo "pre-commit: $doc has $lines lines, over its limit of $limit" >&2
+    status=1
+  fi
+done
+exit "$status"

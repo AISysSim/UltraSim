@@ -1,0 +1,50 @@
+# Qwen3-30B-A3B served by 8 vLLM instances, each at TP 4 with expert parallel, on 32 H20 GPUs of 4
+# servers: a sweep over 4 request rates (examples/workloads/serve_grid/).
+model: data/models/qwen3_30b_a3b.json
+hardware:
+  gpu: H20
+  gpus: 32
+  machine_profile: data/machine_profiles/h20-4srv-200g-tuned
+  calibrations: [data/calibrations/h20-node]
+serving:
+  engine: vllm
+  enable_symbolic_tracing: true
+  routing_draw: uniform_random
+  options:
+    tensor_parallel_size: 4
+    enable_expert_parallel: true
+    max_model_len: 4096
+    max_num_seqs: 256
+    enable_chunked_prefill: true
+    enable_prefix_caching: false
+    async_scheduling: false
+    compilation_config:
+      pass_config: {fuse_allreduce_rms: false}
+    max_num_batched_tokens: 2048
+  instances:
+  - role: both
+    gpus: [0, 1, 2, 3]
+  - role: both
+    gpus: [4, 5, 6, 7]
+  - role: both
+    gpus: [8, 9, 10, 11]
+  - role: both
+    gpus: [12, 13, 14, 15]
+  - role: both
+    gpus: [16, 17, 18, 19]
+  - role: both
+    gpus: [20, 21, 22, 23]
+  - role: both
+    gpus: [24, 25, 26, 27]
+  - role: both
+    gpus: [28, 29, 30, 31]
+workload:
+  file: examples/workloads/serve_grid/qps_128.json
+  sampling: {temperature: 0.0}
+sweep:
+  grid:
+    workload.file:
+      - examples/workloads/serve_grid/qps_128.json
+      - examples/workloads/serve_grid/qps_256.json
+      - examples/workloads/serve_grid/qps_512.json
+      - examples/workloads/serve_grid/qps_2048.json

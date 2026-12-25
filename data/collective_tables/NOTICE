@@ -1,0 +1,19 @@
+The collective tables in this directory are derived from AIConfigurator.
+
+SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0 (the text is in LICENSE beside this file)
+
+Source: https://github.com/ai-dynamo/aiconfigurator, commit f254959eb89e2f206b8f9a77051644d7c1cbdb89
+  h100_sxm/nccl/2.27.3.csv  <- aic-core/src/aiconfigurator_core/systems/data/h100_sxm/comm/nccl/2.27.3/nccl_perf.parquet
+  h100_sxm/vllm/0.19.0.csv  <- aic-core/src/aiconfigurator_core/systems/data/h100_sxm/comm/vllm/0.19.0/custom_allreduce_perf.parquet
+Source: https://github.com/ai-dynamo/aiconfigurator, branch h20e_data, commit 6c704495492fc3b1a0579353ec065bb56eccbeeb
+  h20e_sxm/nccl/2.27.3.csv  <- src/aiconfigurator/systems/data/h20e_sxm/nccl/2.27.3/nccl_perf.txt (git-LFS object, device NVIDIA H20-3e)
+
+Changes: AIConfigurator's own load rule (aic-core/rust/aiconfigurator-core/src/perf_database/communication.rs,
+load_nccl_parquet and load_custom_allreduce_parquet) is applied once here.
+- NCCL: half rows only; the first row of each (op_name, num_gpus, message_size) is kept, so the second of the
+  file's two passes is dropped; 252 rows. The H20-3e file has one pass; its half rows are the same 252 keys.
+- vLLM: graph rows only (rows whose kernel_source or backend ends in _eager are dropped); the first row of each
+  (num_gpus, message_size) is kept; 69 rows.
+- Only the columns op_name, num_gpus, message_size (elements) and latency (ms) are kept, unchanged in value.
+Each file is named by the release its source directory names.

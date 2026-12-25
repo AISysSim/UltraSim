@@ -1,0 +1,143 @@
+[build-system]
+requires = ["setuptools>=77", "pybind11>=3,<4"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ultrasim"
+version = "0.1.0"
+description = "GPU packet-level network simulation in one persistent CUDA kernel"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+license = "Apache-2.0"
+# NOTICE holds the licence texts of the adapted files the wheel carries.
+license-files = ["LICENSE", "NOTICE"]
+authors = [{name = "UltraSim Team"}]
+keywords = ["simulation", "network-simulation", "packet-level", "gpu", "cuda", "distributed-training", "llm-inference"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: GPU :: NVIDIA CUDA",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering",
+    "Topic :: System :: Networking",
+]
+
+# The base install is the engine, in ranges that coexist with a user's environment. Each extra pins
+# its frameworks to the versions in uv.lock: the frontend runs the framework's own code, so its
+# operator classes follow the framework's version. Training runs in the NGC PyTorch container the
+# Dockerfile's full stage names, which provides torch and Transformer Engine: its extra pins neither.
+# pybind11 is the build-system's and the base install's: `python -m ultrasim.build` compiles the size
+# DAG's extension against it.
+dependencies = [
+    "numpy>=2,<3",
+    "protobuf>=7.35.1,<8",
+    "pybind11>=3,<4",
+    "pyyaml>=6,<7",
+]
+
+[project.urls]
+Repository = "https://github.com/ultrasim-ai/UltraSim"
+Issues = "https://github.com/ultrasim-ai/UltraSim/issues"
+Paper = "https://arxiv.org/abs/2612.00096"
+
+[project.scripts]
+ultrasim = "ultrasim.cli:main"
+
+[project.optional-dependencies]
+serving = [
+    "torch==2.10.0",
+    "huggingface_hub",
+    "pandas",
+    "vllm==0.18.1",
+    "xgboost-cpu==3.4.1",
+]
+training = [
+    "pandas",
+    "megatron-core==0.16.1",
+    "megatron-bridge==0.3.1",
+    "xgboost-cpu==3.4.1",
+]
+all = ["ultrasim[serving,training]"]
+
+[dependency-groups]
+lint = [
+    "black==26.3.0",
+    "isort==5.13.2",
+    "pylint==3.2.6",
+    "ruff==0.9.10",
+    "clang-format==19.1.7",
+]
+
+[tool.uv]
+environments = ["sys_platform == 'linux' and python_full_version < '3.14'"]
+# Bridge asks megatron-core[dev,mlm]: the dev extra pins flashinfer~=0.5 against vLLM's ==0.6.6 and builds mamba-ssm.
+override-dependencies = [
+    "megatron-core==0.16.1",
+]
+# Bridge requires mamba-ssm and causal-conv1d; only Mamba layers and bridge's own pretrain loop import them;
+# resiliency has no 3.13 wheel. The NGC PyTorch container provides Transformer Engine and flash-attn.
+exclude-dependencies = [
+    "mamba-ssm",
+    "causal-conv1d",
+    "nvidia-resiliency-ext",
+    "flash-attn",
+    "transformer-engine",
+    "transformer-engine-torch",
+]
+
+[tool.setuptools.packages.find]
+include = ["ultrasim", "ultrasim.*"]
+
+[tool.setuptools.package-data]
+"ultrasim.engine.kernel" = ["*.cuh", "*.h", "devices/*.cuh", "devices/*.py"]
+"ultrasim.engine.lowering" = ["*.cc", "*.h"]
+"ultrasim.engine.flow" = ["*.cc"]
+"ultrasim.engine.lowering.chakra_schema" = ["*.proto"]
+"ultrasim.engine.lowering.op_graph_schema" = ["*.proto"]
+"ultrasim.frontend" = ["*.cc"]
+
+# One manylinux wheel a supported Python, since the `_pybind_bindings` extension uses its ABI;
+# each carries the kernel's sources for the just-in-time compile and no cubin.
+[tool.cibuildwheel]
+build = "cp312-manylinux_x86_64 cp313-manylinux_x86_64"
+manylinux-x86_64-image = "manylinux_2_28"
+
+[tool.pytest.ini_options]
+markers = ["cpu_only: the module imports no torch and no framework and launches no kernel"]
+addopts = "--strict-markers"
+
+[tool.black]
+line-length = 100
+
+[tool.isort]
+profile = "black"
+line_length = 100
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["S506", "F", "B006", "B008", "B023", "N", "RUF100", "TID252", "C901", "PLR0915"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["ultrasim.frontend.serving.loop.RequestPath"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-statements = 50
+
+# pylint runs only the checks ruff lacks: unused imports, line length, a name used before assignment.
+[tool.pylint.format]
+max-line-length = 100
+# A URL, or a string that holds no space (a dotted path or a launch key), has no place to break.
+ignore-long-lines = '^\s*(# )?<?https?://\S+>?$|^\s*(\w+ = )?"[^"\s]+"(: "[^"\s]*")?,?$'
+
+[tool.pylint."messages control"]
+disable = ["all"]
+enable = ["W0611", "C0301", "E0606"]

@@ -1,0 +1,139 @@
+# Output
+
+A simulation writes one output directory: `--out` on the command line, or `out=` in Python.
+`ultrasim.Result.from_path` reads it back.
+
+## Files
+
+| File | Written for | Content |
+| --- | --- | --- |
+| `metrics.json` | Every simulation | The [metrics](#metrics). |
+| `experiment.resolved.yaml` | Every experiment | The experiment that ran. |
+| `breakdown.md` | Training, serving, traced PyTorch code | The [time](#time) and the [memory](#memory), as tables. |
+| `timeline.jsonl` | Serving | The timestamps of each request. |
+| `flows.csv` | Chakra ET or SimAI, with `--flows` | The source, destination, bytes, start, finish and completion time of each flow. |
+| `links.csv` | Chakra ET or SimAI, with `--flows` | The [load](#links) of each link. |
+| `collectives.csv` | Chakra ET or SimAI, with [`nccl_channels`](network.md#nccls-tuner) | The algorithm and the protocol of each collective. |
+| `summary.md` | A [sweep](#sweep) | One row for each simulation. |
+
+## Metrics
+
+Each name ends with its unit. Every time is simulated time.
+
+### Serving
+
+| Metric | Description |
+| --- | --- |
+| `requests` | The count of requests. |
+| `makespan_s` | The time from the first arrival to the last finished request. |
+| `throughput_tokens_per_s` | The output tokens of all requests, divided by `makespan_s`. |
+| `ttft_p50_ms`, `ttft_p90_ms`, `ttft_p95_ms`, `ttft_p99_ms` | Time to first token. |
+| `tpot_p50_ms`, `tpot_p95_ms`, `tpot_p99_ms` | Time per output token, after the first token. |
+| `tbt_p99_ms` | Time between two consecutive tokens. |
+| `scheduling_delay_p99_ms` | The time that a request waits in vLLM's queue. |
+
+A row of `timeline.jsonl` has `arrival_ns`, `queued_ns`, `first_scheduled_ns`, `first_token_ns`, `finish_ns`,
+`token_finish_ns`, `prompt_tokens` and `output_tokens`.
+
+### Training
+
+| Metric | Description |
+| --- | --- |
+| `train_step_s` | The time of one training step. |
+
+### Chakra ET, SimAI and traced PyTorch code
+
+| Metric | Description |
+| --- | --- |
+| `program_finish_ns` | The time at which the last rank finishes. |
+| `rank_finish_ns` | The time at which each rank finishes. |
+| `counters.ce_marked` | The count of packets that a switch marked for congestion (ECN). |
+| `counters.cnp_sent` | The count of congestion notification packets that the receivers sent. |
+| `counters.rate_decreases`, `counters.rate_increases` | The count of rate changes that the senders made. |
+| `counters.pfc_pauses`, `counters.pfc_resumes` | The count of PFC pause and resume frames. |
+
+The command prints a report of each simulation. This is the report of a simai experiment:
+
+```text
+SimReport(
+  simulated_ms     = 1.15   # every rank done
+    compute_ms     = 0.00   # rank 0, at the accelerator's peaks
+    collective_ms  = 1.15   # rank 0, simulated packet by packet
+  collectives(
+      1 x to_all_0_forward_comm    17.1 MiB, mean 1,145.9 us
+  )
+  kernel_ms        = 160.10   # the physical GPU's time to simulate it
+)
+```
+
+### Time
+
+`breakdown.md` splits the time of rank 0:
+
+| Column | Description |
+| --- | --- |
+| `seconds` | The whole time. |
+| `compute_s` | The time in GPU computation. |
+| `collective_s` | The time in collectives. |
+
+### Memory
+
+Training, serving and traced PyTorch code report the GPU memory of one rank.
+
+| Metric | Description |
+| --- | --- |
+| `peak_memory_bytes` | The peak memory that PyTorch uses on the GPU. |
+| `holder_to_peak_bytes` | The peak, split into `parameters`, `gradients`, `optimizer_state`, `activations`, `kv_cache`, `kernel_scratch` and `other`. |
+| `memory_headroom_bytes` | The GPU memory that is left at the peak. |
+| `memory_fit` | `ok`, `at_risk` (the headroom is below 10 % of the peak without the KV cache) or `out_of_memory`. |
+| `kv_block_count` | For serving, the count of KV cache blocks. |
+
+### How much was measured
+
+UltraSim predicts the time of each GPU operation from a [calibration](calibration.md). It estimates the operations
+that the calibration did not measure.
+
+| Metric | Description |
+| --- | --- |
+| `calibrated` | `false` when there is no measurement for the GPU type. |
+| `unmeasured_points` | The count of values that the simulation estimated. |
+| `label_to_time_fraction` | The share of the GPU time from each source below. |
+
+| Source | Description |
+| --- | --- |
+| `measured` | Measured with the same input sizes. |
+| `interpolated` | Between two measurements, with a smaller and a larger token count. |
+| `measured_efficiency` | Scaled from a measurement with a different amount of work. |
+| `attention_efficiency` | An attention, predicted from the other measurements of the same attention. |
+| `fallback_efficiency` | Predicted from the measurements of all operations. |
+| `attention_efficiency_uncalibrated_gpu`, `fallback_efficiency_uncalibrated_gpu` | The same two predictions, from the shipped H20 measurements. |
+
+`measured` and `interpolated` are measurements. The others are estimates.
+
+## Links
+
+`links.csv` holds one row for each direction of each link:
+
+| Column | Description |
+| --- | --- |
+| `source`, `destination` | The two nodes of the link. A node below the rank count is a rank. Any other node is a switch. |
+| `rate_bps` | The rate of the link. |
+| `flow_count` | The count of flows that send their data through the link. |
+| `bytes` | The payload bytes of those flows. |
+| `utilization_fraction` | `bytes` divided by the bytes that the link can carry in the simulated time. |
+
+A link with a high `utilization_fraction` and a high `flow_count` is a possible bottleneck.
+
+## Sweep
+
+A [sweep](experiment-yaml.md#sweep) writes one directory for each simulation, such as `001-max_num_seqs=16`, and a
+`summary.md`:
+
+```markdown
+| run | serving.options.max_num_seqs | requests | makespan_s | ttft_p50_ms | throughput_tokens_per_s | memory_fit | status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 000-max_num_seqs=4 | 4 | 16 | 5.5578 | 2221.9953 | 458.2735 | ok | ok |
+| 001-max_num_seqs=16 | 16 | 16 | 4.4607 | 880.2020 | 570.9808 | ok | ok |
+```
+
+A simulation that fails does not stop the sweep. Its directory gets a `log` with the error.

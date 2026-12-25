@@ -1,0 +1,2 @@
+key,tokens,request_count,flops,moved_bytes,kernel_only_ms,kernel_only_kernel_count,graph_replay_ms,graph_replay_kernel_count
+"[""lt.Scalar"",[[""tensor"",""int64"",[1,5128],[5128,1]],0],[]]",0,0,0,46152,0.0016318359375,1,,

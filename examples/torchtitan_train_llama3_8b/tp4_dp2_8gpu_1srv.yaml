@@ -1,0 +1,18 @@
+# One training step of torchtitan's Llama 3 8B on one server of 8 H20 GPUs: tensor parallelism
+# over 4 GPUs and FSDP over 2 groups.
+model: llama3/8B
+hardware:
+  gpu: H20
+  gpus: 8
+  machine_profile: data/machine_profiles/h20-node
+  calibrations: [data/calibrations/h20-node]
+training:
+  engine: torchtitan
+  options:
+    parallelism.tensor_parallel_degree: 4
+    parallelism.data_parallel_shard_degree: 2
+    training.local_batch_size: 2
+    training.seq_len: 1024
+  gpus: [0, 1, 2, 3, 4, 5, 6, 7]
+workload:
+  file: examples/workloads/train_1024_4.json

@@ -1,0 +1,5 @@
+key,tokens,request_count,flops,moved_bytes,kernel_only_ms,kernel_only_kernel_count,graph_replay_ms,graph_replay_kernel_count
+"[""vllm.model_executor.layers.fused_moe.router.routing_simulator_router.RoutingSimulator.simulate_routing"",[""tokens"",""$T""],[""experts"",128],[""topk"",8]]",16,1,0,512,,,0.00295,2
+"[""vllm.model_executor.layers.fused_moe.router.routing_simulator_router.RoutingSimulator.simulate_routing"",[""tokens"",""$T""],[""experts"",128],[""topk"",8]]",32,1,0,1024,,,0.00319,2
+"[""vllm.model_executor.layers.fused_moe.router.routing_simulator_router.RoutingSimulator.simulate_routing"",[""tokens"",""$T""],[""experts"",128],[""topk"",8]]",64,1,0,2048,,,0.00315,2
+"[""vllm.model_executor.layers.fused_moe.router.routing_simulator_router.RoutingSimulator.simulate_routing"",[""tokens"",""$T""],[""experts"",128],[""topk"",8]]",128,1,0,4096,,,0.00305,2

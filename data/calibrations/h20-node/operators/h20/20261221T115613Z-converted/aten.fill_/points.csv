@@ -1,0 +1,2 @@
+key,tokens,request_count,flops,moved_bytes,kernel_only_ms,kernel_only_kernel_count,graph_replay_ms,graph_replay_kernel_count
+"[""fill_.Scalar"",[[""tensor"",""bfloat16"",[128256,2048],[2048,1]],0],[]]",0,0,0,1050673152,0.155615234375,1,,

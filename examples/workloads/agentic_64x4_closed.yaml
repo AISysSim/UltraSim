@@ -1,0 +1,9 @@
+# agentic_64x4_closed.json: python -m tools.workload_generator --spec examples/workloads/agentic_64x4_closed.yaml --out examples/workloads/agentic_64x4_closed.json
+# 64 sessions of 4 turns, no arrivals: the clients of a closed loop set when each starts. Seed 795 draws the tool times
+# of the real multi-turn execution's workload.
+sequences: 64
+seed: 795
+lengths:
+  prompt: {distribution: fixed, tokens: 512}
+  output: {distribution: fixed, tokens: 256}
+turns: {count: 4, appended: 64, tool_ns: {mean: 2000000000, stddev: 500000000}}

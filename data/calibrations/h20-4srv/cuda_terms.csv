@@ -1,0 +1,46 @@
+term,variant,unit,value,source
+launch_floor,kernel,kernel,2511.86,measured
+graph_launch,graph,graph,2790.93,measured
+sync,event,call,4554.56,measured
+sync,stream,call,601.25,measured
+sync,device,call,5050.51,measured
+sync,item,call,9055.52,measured
+sync,blocking_copy,call,11289.11,measured
+copy,h2d_pinned,byte,0.017384352162480354,measured
+copy,d2h_pinned,byte,0.018656752072274685,measured
+copy,h2d_pageable,byte,0.043215563520789146,measured
+copy,d2h_pageable,byte,0.0499541200697422,measured
+concurrent_copy,h2d_pinned_2_gpus,byte,0.017902685329318047,measured
+concurrent_copy,d2h_pinned_2_gpus,byte,0.025641635060310364,measured
+concurrent_copy,h2d_pageable_2_gpus,byte,0.04605287779122591,measured
+concurrent_copy,d2h_pageable_2_gpus,byte,0.052874659188091755,measured
+concurrent_copy,h2d_pinned_4_gpus,byte,0.02815955225378275,measured
+concurrent_copy,d2h_pinned_4_gpus,byte,0.034362610429525375,measured
+concurrent_copy,h2d_pageable_4_gpus,byte,0.048453488387167454,measured
+concurrent_copy,d2h_pageable_4_gpus,byte,0.056608786806464195,measured
+concurrent_copy,h2d_pinned_8_gpus,byte,0.04874861892312765,measured
+concurrent_copy,d2h_pinned_8_gpus,byte,0.05082683730870485,measured
+concurrent_copy,h2d_pageable_8_gpus,byte,0.10169215686619282,measured
+concurrent_copy,d2h_pageable_8_gpus,byte,0.11130376905202866,measured
+offloaded_step,cpu_adam_step_1_ranks,element,0.8183753196807468,measured
+offloaded_step,h2d_pageable_under_adam_1_ranks,byte,0.06125900691703839,measured
+offloaded_step,cpu_adam_step_2_ranks,element,0.8299996221766752,measured
+offloaded_step,h2d_pageable_under_adam_2_ranks,byte,0.06246438830652658,measured
+offloaded_step,cpu_adam_step_4_ranks,element,0.8763485228752389,measured
+offloaded_step,h2d_pageable_under_adam_4_ranks,byte,0.06662,fitted from run o8-4srv (O-8 critical trainer pid; median of 2 instrumented step sums)
+offloaded_step,cpu_adam_step_8_ranks,element,0.9077,fitted from run o16-4srv (O-16 critical trainer pid; median of 2 instrumented step sums)
+offloaded_step,h2d_pageable_under_adam_8_ranks,byte,0.08230,fitted from run o16-4srv (O-16 critical trainer pid; median of 2 instrumented step sums)
+offloaded_step,cpu_adam_step_4_ranks_local,element,0.5303,measured
+offloaded_step,h2d_pageable_under_adam_4_ranks_local,byte,0.05094,measured
+numa_capacity,rank_pages,byte,1131723882496.0,measured 4srv DROP-CACHES: the least NUMA node free after the page-cache drop over the line-B 4srv runs (1054 GiB); run o4x4-4srv held 2 ranks' state (218 GiB) on each node with >= 557 GiB free
+memory_release,call,call,309.67,measured
+memory_release,handle,handle,82310.1875,measured
+memory_map,handle,handle,80596.79166666667,measured
+ipc_collect,call,call,243.17,measured
+ipc_export,handle,handle,9903.71875,measured
+nccl_enqueue,all_reduce,call,24402.44,measured
+nccl_enqueue,all_gather,call,22030.07,measured
+nccl_enqueue,reduce_scatter,call,22474.13,measured
+nccl_enqueue,broadcast,call,23481.03,measured
+nccl_enqueue,all_to_all,call,24772.71,measured
+nccl_comm_init,rank,rank,185604800,measured

@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use UltraSim in your research, please cite the paper below."
+title: UltraSim
+type: software
+license: Apache-2.0
+repository-code: "https://github.com/ultrasim-ai/UltraSim"
+authors:
+  - name: UltraSim Team
+preferred-citation:
+  type: article
+  title: "UltraSim: Simulating Large-Scale AI Clusters at Packet Level on GPUs"
+  authors:
+    - family-names: Sit
+      given-names: Man-Kit
+    - family-names: Sandor
+      given-names: Matej
+    - family-names: Wang
+      given-names: Yi-Chieh
+    - family-names: Sheng
+      given-names: Guangming
+    - family-names: Lau
+      given-names: Nick
+    - family-names: Mai
+      given-names: Luo
+  journal: "arXiv preprint arXiv:2612.00096"
+  year: 2026
+  url: "https://arxiv.org/abs/2612.00096"

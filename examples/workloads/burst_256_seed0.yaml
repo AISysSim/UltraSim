@@ -1,0 +1,8 @@
+# burst_256_seed0.json: python -m tools.workload_generator --spec examples/workloads/burst_256_seed0.yaml --out examples/workloads/burst_256_seed0.json
+# burst_256_seed<k>.json is this spec with seed: k.
+sequences: 256
+seed: 0
+lengths:
+  prompt: {distribution: lognormal, median: 512, sigma: 0.8, clip: [16, 2048]}
+  output: {distribution: lognormal, median: 128, sigma: 1.0, clip: [16, 2048]}
+arrivals: {process: burst}

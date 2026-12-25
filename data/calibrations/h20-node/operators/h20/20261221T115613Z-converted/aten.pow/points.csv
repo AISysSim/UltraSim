@@ -1,0 +1,2 @@
+key,tokens,request_count,flops,moved_bytes,kernel_only_ms,kernel_only_kernel_count,graph_replay_ms,graph_replay_kernel_count
+"[""pow.Tensor_Scalar"",[[""tensor"",""float32"",[1],[1]],2.0],[]]",0,0,0,8,0.0012158203125,1,,
