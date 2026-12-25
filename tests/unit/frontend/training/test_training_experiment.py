@@ -1,22 +1,33 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 UltraSim Team
 # SPDX-License-Identifier: Apache-2.0
 
-"""The training experiment's option defaults, busiest server, task result and Megatron's chain."""
+"""The training experiment's option defaults, busiest server, task result and Megatron's chain, and
+the FLOPs, operator times and launch counts a Megatron firing reports."""
 
 import dataclasses
 
 import pytest
 
 from tests import builders
-from ultrasim.frontend.host_cost import HostProfile
+from tests.fakes import FakeLauncher, FakeOperation, FakeTimeline
+from ultrasim.frontend.host_cost import HostProfile, Phase, Term
+from ultrasim.frontend.task import TaskResult, issue_launch
 from ultrasim.frontend.training.batch import Batch, equal_rows
 from ultrasim.frontend.training.experiment import (
     busiest_server_ranks,
+    calculate_utilization,
+    format_operator_section,
     mini_batch_chain,
     option,
     task_result,
 )
-from ultrasim.frontend.training.megatron.engine import MegatronEngine
+from ultrasim.frontend.training.megatron.engine import (
+    MegatronEngine,
+    count_flops,
+    merged_reports,
+    sum_operator_ms,
+    tally_launches,
+)
 
 pytestmark = pytest.mark.cpu_only
 
@@ -47,6 +58,10 @@ def test_task_result_uses_launch_counts():
         "pricer": None,
         "micro_batch_label_to_ms": {"measured": 6.0, "fallback_efficiency": 1.5},
         "mini_batch_label_to_ms": {"measured": 0.5},
+        "micro_batch_hardware_flops": 0,
+        "micro_batch_model_flops": 0,
+        "micro_batch_operator_to_ms": {},
+        "mini_batch_operator_to_ms": {},
     }
 
     result = task_result(report, (), None, 2)
@@ -56,6 +71,164 @@ def test_task_result_uses_launch_counts():
     # the micro-batches' priced ms as the report weighs them, each mini-batch scope once a
     # mini-batch
     assert result.label_to_ms == {"measured": 7.0, "fallback_efficiency": 1.5}
+
+
+def test_count_flops_skips_recomputed():
+    operations = [
+        FakeOperation("mm.default", flops=100),
+        FakeOperation("mm.default", flops=20, recomputed=True),
+        FakeOperation("bmm.default", flops=3),
+    ]
+
+    # (hardware, model): the recomputed 20 are in the first alone
+    assert count_flops(operations) == (123, 103)
+
+
+def test_sum_operator_ms_names_regions():
+    region = "bias_dropout_add_fused_train"
+    operations = [
+        FakeOperation("mm.default"),
+        FakeOperation("add.Tensor", fused=region),
+        FakeOperation("mul.Tensor", fused=region),
+        FakeOperation("generic_gemm", op_name="te::generic_gemm", fused=region),
+        FakeOperation("all_reduce", collective="all_reduce"),
+        FakeOperation("mm.out"),
+    ]
+
+    operator_to_ms = sum_operator_ms(
+        operations, [1_000_000, 2_000_000, 500_000, 4_000_000, 0, 3_000_000]
+    )
+
+    assert operator_to_ms == {"aten::mm": 4.0, region: 2.5, "te::generic_gemm": 4.0}
+
+
+def build_utilization_report(
+    hardware_flops: int, model_flops: int, operator_to_ms: dict, launch_count: int
+) -> dict:
+    """A micro-batch group's report: `launch_count` launches of one micro-batch, its FLOP sums and
+    operator ms over them, and an optimizer step of 0.5 ms a mini-batch."""
+    return {
+        "sim_calls": (builders.sim_call(),),
+        "engine_launches": ((launch_count, 0.001),),
+        "pricer": None,
+        "micro_batch_label_to_ms": {},
+        "mini_batch_label_to_ms": {},
+        "micro_batch_hardware_flops": hardware_flops,
+        "micro_batch_model_flops": model_flops,
+        "micro_batch_operator_to_ms": operator_to_ms,
+        "mini_batch_operator_to_ms": {"aten::mm": 0.5, "aten::_foreach_add_": 2.0},
+    }
+
+
+# two micro-batch groups of one firing
+utilization_reports = (
+    build_utilization_report(1_000, 800, {"aten::mm": 6.0, "aten::add": 1.0}, 4),
+    build_utilization_report(50, 40, {"aten::mm": 0.25, "aten::mul": 3.0}, 2),
+)
+
+
+def test_merged_reports_sums_utilization():
+    merged = merged_reports(list(utilization_reports))
+
+    assert merged["micro_batch_hardware_flops"] == 1_050
+    assert merged["micro_batch_model_flops"] == 840
+    assert merged["micro_batch_operator_to_ms"] == {
+        "aten::mm": 6.25,
+        "aten::add": 1.0,
+        "aten::mul": 3.0,
+    }
+    # a mini-batch's closing parts run once a mini-batch, not once a group
+    assert merged["mini_batch_operator_to_ms"] == {"aten::mm": 0.5, "aten::_foreach_add_": 2.0}
+
+
+def test_task_result_carries_utilization():
+    result = task_result(merged_reports(list(utilization_reports)), (), None, 3)
+
+    # the micro-batches' ms as reported, the closing parts' three times
+    assert result.operator_to_ms == {
+        "aten::mm": 7.75,
+        "aten::add": 1.0,
+        "aten::mul": 3.0,
+        "aten::_foreach_add_": 6.0,
+    }
+    assert (result.rank_hardware_flops, result.rank_model_flops) == (1_050, 840)
+
+
+def test_calculate_utilization_scales_by_ranks():
+    # one phase of 2 s on 4 ranks at a peak of 1,000 FLOPs a second: 8,000 FLOPs at the peak
+    phases = (Phase("step", "gpu", (Term("engine", "simulated", 1, 2.0),)),)
+    result = TaskResult(phases, (), None, None, {}, rank_hardware_flops=500, rank_model_flops=400)
+
+    assert calculate_utilization(result, 4, 1_000.0) == {
+        "model_flops": 1_600,
+        "hardware_flops": 2_000,
+        "peak_flops_per_s": 1_000.0,
+        "mfu": 0.2,
+        "hfu": 0.25,
+    }
+
+
+def test_format_operator_section_orders_top_five():
+    operator_to_ms = {
+        "aten::sum": 300.0,
+        "te::rmsnorm_fwd": 1_000.0,
+        "te::generic_gemm": 4_000.0,
+        "aten::mul": 800.0,
+        "aten::copy_": 400.0,
+        "aten::mm": 2_500.0,
+        "aten::add": 1_000.0,
+    }
+
+    # each share is of all seven operators' 10 s, and the two of 1 s are in name order
+    assert format_operator_section(operator_to_ms) == """
+## Operators
+
+The five operators with the most device time on the traced rank.
+
+| operator | device_s | share |
+| --- | --- | --- |
+| `te::generic_gemm` | 4.0000 | 0.400 |
+| `aten::mm` | 2.5000 | 0.250 |
+| `aten::add` | 1.0000 | 0.100 |
+| `te::rmsnorm_fwd` | 1.0000 | 0.100 |
+| `aten::mul` | 0.8000 | 0.080 |
+"""
+
+
+@pytest.mark.parametrize(
+    ("has_first", "is_split", "launch_counts", "closing_launch_count"),
+    [
+        pytest.param(False, False, [5], 5, id="plain"),
+        pytest.param(True, False, [1, 4], 5, id="first_launch"),
+        # one closing micro-batch a mini-batch, the other three not closing
+        pytest.param(False, True, [2, 3], 2, id="split"),
+    ],
+)
+def test_tally_launches_counts_match(
+    tmp_path, has_first, is_split, launch_counts, closing_launch_count
+):
+    config = builders.sim_config_file(tmp_path, 2)
+
+    def issue(finish_ns: int):
+        launcher = FakeLauncher(timeline=FakeTimeline(finish_ns))
+        return issue_launch(builders.compute_chain([40]), config, launcher)
+
+    micro_batches = (2, 3)
+    engine_launches, sim_calls, _, closing_launches = tally_launches(
+        micro_batches,
+        issue(1_000),
+        issue(2_000) if has_first else None,
+        issue(3_000) if is_split else None,
+        is_split,
+    )
+
+    # the step time's counts and the counts the FLOPs and operator ms are multiplied by both cover
+    # the five micro-batches
+    non_closing_launches = sum(micro_batches) - closing_launches
+    assert sum(count for count, _ in engine_launches) == closing_launches + non_closing_launches
+    assert [count for count, _ in engine_launches] == launch_counts
+    assert closing_launches == closing_launch_count
+    assert len(sim_calls) == len(engine_launches)
 
 
 # two mini-batches of two micro-batches, one 16-token row each

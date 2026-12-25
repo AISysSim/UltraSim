@@ -65,6 +65,10 @@ def test_torchtitan_train_step_issues_torchtitan_collectives(tmp_path):
     assert {"all_gather_into_tensor", "reduce_scatter_tensor"} <= names
     assert {"_allgather_base_", "_reduce_scatter_base_"} <= names
     assert (tmp_path / "out/breakdown.md").is_file()
+    # only a Megatron training run reports its utilization
+    written = json.loads((tmp_path / "out/metrics.json").read_text(encoding="utf-8"))
+    megatron_only = {"model_flops", "hardware_flops", "peak_flops_per_s", "mfu", "hfu"}
+    assert not megatron_only & set(written)
 
 
 def test_torchtitan_accumulates_micro_batches(tmp_path):

@@ -15,6 +15,7 @@ import json
 import shutil
 import tempfile
 from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -41,6 +42,7 @@ firings = {"train_step": True}  # firing → whether it trains
 # Read by the derivation, with no megatron-core field: Megatron-LM's batch arguments
 # (`micro_batch_size` sequences a micro-batch).
 own_options = ("global_batch_size", "micro_batch_size")
+MAX_OPERATOR_ROWS = 5  # the rows of `breakdown.md`'s operator table, which its text states
 
 
 def megatron_fields() -> dict:
@@ -99,15 +101,28 @@ class MegatronTrainingTask:
 def task_result(report: dict, phases: tuple, host_profile, mini_batch_count: int) -> TaskResult:
     """A firing's result from its merged report (`MegatronEngine.cost`): each micro-batch launch
     used as many times as its engine launch entry counts, the pricer and `host_profile` read; the
-    device ms priced at each label, the micro-batches' (`micro_batch_label_to_ms`) and each
-    mini-batch scope's run `mini_batch_count` times, as the chain charges them
-    (`mini_batch_chain`)."""
+    device ms priced at each label and of each operator, the micro-batches'
+    (`micro_batch_label_to_ms`, `micro_batch_operator_to_ms`) and each mini-batch scope's run
+    `mini_batch_count` times, as the chain charges them (`mini_batch_chain`); and the traced rank's
+    FLOPs, the micro-batches' alone."""
     charged = zip(report["sim_calls"], report["engine_launches"], strict=True)
     sim_calls = tuple(dataclasses.replace(call, uses=count) for call, (count, _) in charged)
     label_to_ms = Counter(report["micro_batch_label_to_ms"])
     for label, ms in report["mini_batch_label_to_ms"].items():
         label_to_ms[label] += ms * mini_batch_count
-    return TaskResult(phases, sim_calls, report["pricer"], host_profile, dict(label_to_ms))
+    operator_to_ms = Counter(report["micro_batch_operator_to_ms"])
+    for operator, ms in report["mini_batch_operator_to_ms"].items():
+        operator_to_ms[operator] += ms * mini_batch_count
+    return TaskResult(
+        phases,
+        sim_calls,
+        report["pricer"],
+        host_profile,
+        dict(label_to_ms),
+        rank_hardware_flops=report["micro_batch_hardware_flops"],
+        rank_model_flops=report["micro_batch_model_flops"],
+        operator_to_ms=dict(operator_to_ms),
+    )
 
 
 def busiest_server_ranks(config: Path, world_size: int) -> int:
@@ -393,6 +408,41 @@ def sim_config(experiment, profile) -> dict:
     return config
 
 
+def calculate_utilization(result: TaskResult, world_size: int, peak_flops_per_s: float) -> dict:
+    """The FLOPs of `result`'s forward and backward passes on `world_size` ranks that each run the
+    traced rank's work, and their fractions of what the ranks' accelerators compute at
+    `peak_flops_per_s` in the result's time, host phases included. A fraction above 1 is a
+    calibration defect, reported as it is."""
+    hardware_flops = result.rank_hardware_flops * world_size
+    model_flops = result.rank_model_flops * world_size
+    capacity_flops = peak_flops_per_s * world_size * result.seconds
+    return {
+        "model_flops": model_flops,
+        "hardware_flops": hardware_flops,
+        "peak_flops_per_s": peak_flops_per_s,
+        "mfu": model_flops / capacity_flops,
+        "hfu": hardware_flops / capacity_flops,
+    }
+
+
+def format_operator_section(operator_to_ms: Mapping[str, float]) -> str:
+    """The `breakdown.md` section of the traced rank's operators with the most device time, equal
+    times in name order; a share is of every operator's time, the unlisted ones' included."""
+    total_ms = sum(operator_to_ms.values())
+    rows = sorted(operator_to_ms.items(), key=lambda row: (-row[1], row[0]))[:MAX_OPERATOR_ROWS]
+    lines = [
+        "",
+        "## Operators",
+        "",
+        "The five operators with the most device time on the traced rank.",
+        "",
+        "| operator | device_s | share |",
+        "| --- | --- | --- |",
+    ]
+    lines += [f"| `{operator}` | {ms / 1e3:.4f} | {ms / total_ms:.3f} |" for operator, ms in rows]
+    return "\n".join(lines) + "\n"
+
+
 def run_training(experiment, profile, out: Path, launcher) -> dict:
     """The firing, its programs on `launcher`; `out` gets `metrics.json` and `breakdown.md`. Needs
     megatron-core, torch and a GPU."""
@@ -441,6 +491,9 @@ def run_training(experiment, profile, out: Path, launcher) -> dict:
         recording, pricer.op_call_pricer, profile.workspace_bytes
     )
     metrics = {f"{name}_s": result.seconds for name, result in results.items()}
+    train_step = results["train_step"]
+    peak_flops_per_s = profile.accelerator()["peak_tflops_mm"] * 1e12
+    metrics |= calculate_utilization(train_step, engine.parallelism["world_size"], peak_flops_per_s)
     metrics |= report_memory(peak_memory, non_torch_bytes, profile.gpu_memory_bytes)
     return write_outputs(
         out,
@@ -448,5 +501,6 @@ def run_training(experiment, profile, out: Path, launcher) -> dict:
         results,
         profile.is_calibrated,
         is_non_torch_measured,
-        format_memory_section(peak_memory, non_torch_bytes),
+        format_operator_section(train_step.operator_to_ms)
+        + format_memory_section(peak_memory, non_torch_bytes),
     )

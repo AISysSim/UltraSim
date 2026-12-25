@@ -64,13 +64,14 @@ class FakeTimeline:
     `ultrasim.engine.simulation.report.SimReport.from_timeline` read it: `program_finish_ns`,
     `collective_times` ({(rank, position): (start ns, finish ns)}), `kernel_device_time_ns`,
     `rank_finish_ns` and `counters`, held as given. Attributes: `program_finish_ns`,
-    `collective_times`, `kernel_device_time_ns`, `rank_finish_ns`, `counters`."""
+    `collective_times`, `compute_times`, `kernel_device_time_ns`, `rank_finish_ns`, `counters`."""
 
     def __init__(
         self,
         program_finish_ns: int,
         *,
         collective_times: Mapping[tuple[int, int], tuple[int, int]] | None = None,
+        compute_times: Mapping[tuple[int, int], tuple[int, int]] | None = None,
         kernel_device_time_ns: int = 0,
         rank_finish_ns: Sequence[int] = (),
         counters: Mapping[str, int] | None = None,
@@ -79,6 +80,7 @@ class FakeTimeline:
         self.rank_finish_ns = tuple(rank_finish_ns)
         self.counters = dict(counters or {})
         self.collective_times = dict(collective_times or {})
+        self.compute_times = dict(compute_times or {})
         self.kernel_device_time_ns = kernel_device_time_ns
 
 
@@ -402,8 +404,8 @@ class FakeOperation:
     """One recorded operation (`ultrasim.frontend.tracing.Operation`, as
     `ultrasim.frontend.operator_cost` and the Inductor grouping of its compiled regions read it):
     every attribute is held as given. Attributes: `name`, `features` (pairs), `shapes`, `flops`,
-    `bytes`, `collective`, `launch`, `host_sync`, `op_name`, `fused`, `backward`, `module`,
-    `reads`, `writes`."""
+    `bytes`, `collective`, `launch`, `host_sync`, `op_name`, `fused`, `backward`, `recomputed`,
+    `module`, `reads`, `writes`."""
 
     def __init__(
         self,
@@ -420,6 +422,7 @@ class FakeOperation:
         op_name: str = "",
         fused=None,
         backward: bool = False,
+        recomputed: bool = False,
         module: str = "",
         reads: Sequence = (),
         writes: Sequence = (),
@@ -436,6 +439,7 @@ class FakeOperation:
         self.op_name = op_name
         self.fused = fused
         self.backward = backward
+        self.recomputed = recomputed
         self.module = module
         self.reads = reads
         self.writes = writes

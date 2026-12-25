@@ -32,8 +32,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ultrasim.frontend.compute_capability import parse_compute_capability, set_compute_capability
+from ultrasim.frontend.compute_modeling.inductor import is_extern_directory
 from ultrasim.frontend.compute_modeling.op_registry import REGISTERING_MODULES
-from ultrasim.frontend.compute_modeling.pricing import OpCall
+from ultrasim.frontend.compute_modeling.pricing import (
+    OpCall,
+    get_op_directory_name,
+    get_recorded_op_name,
+)
 from ultrasim.frontend.operator_cost import OperatorCost, build_operation_op_calls, cost
 from ultrasim.frontend.task import PendingLaunch, issue_launch
 
@@ -307,8 +312,8 @@ class MegatronEngine:
 
 def merged_reports(reports: list[dict]) -> dict:
     """One firing's report over its micro-batch groups' (`Batch.groups`): their engine
-    launches and simulation calls joined, their `micro_batch_label_to_ms` summed, the rest the
-    first (largest) micro-batch's."""
+    launches and simulation calls joined, their micro-batches' device ms (`micro_batch_label_to_ms`,
+    `micro_batch_operator_to_ms`) and FLOPs summed, the rest the first (largest) micro-batch's."""
     if len(reports) == 1:
         return reports[0]
     merged = dict(reports[0])
@@ -316,10 +321,13 @@ def merged_reports(reports: list[dict]) -> dict:
         entry for report in reports for entry in report["engine_launches"]
     )
     merged["sim_calls"] = tuple(call for report in reports for call in report["sim_calls"])
-    micro_batch_label_to_ms = collections.Counter()
-    for report in reports:
-        micro_batch_label_to_ms.update(report["micro_batch_label_to_ms"])
-    merged["micro_batch_label_to_ms"] = dict(micro_batch_label_to_ms)
+    for key in ("micro_batch_label_to_ms", "micro_batch_operator_to_ms"):
+        summed_ms = collections.Counter()
+        for report in reports:
+            summed_ms.update(report[key])
+        merged[key] = dict(summed_ms)
+    for key in ("micro_batch_hardware_flops", "micro_batch_model_flops"):
+        merged[key] = sum(report[key] for report in reports)
     return merged
 
 
@@ -600,6 +608,56 @@ def label_to_ms_by_launch(reads_to_launches) -> collections.Counter:
     return label_to_ms
 
 
+def get_operator_name(operation) -> str:
+    """The name `operation`'s device time is reported under: its compiled region's
+    (`Operation.fused`), whose operations run as fused kernels, else its qualified op name
+    (`get_recorded_op_name`); an extern call in a region (`is_extern_directory`) keeps its own name,
+    as it keeps its own kernel."""
+    op_name = get_recorded_op_name(operation)
+    if operation.fused and not is_extern_directory(get_op_directory_name(op_name)):
+        return operation.fused
+    return op_name
+
+
+def count_flops(operations) -> tuple[int, int]:
+    """(hardware FLOPs, model FLOPs) of one run of `operations`, as recorded: every operation's, and
+    those of the operations not run again inside activation recomputation. An operator whose op
+    class has no FLOP formula counts 0."""
+    hardware_flops = sum(operation.flops for operation in operations)
+    model_flops = sum(operation.flops for operation in operations if not operation.recomputed)
+    return hardware_flops, model_flops
+
+
+def sum_operator_ms(operations, device_ns) -> collections.Counter:
+    """The device ms of each operator (`get_operator_name`) over one run of `operations`, whose
+    device ns is `device_ns`, one entry an operation. An operation of 0 ns launches no priced kernel
+    of its own (a collective, a fused group's later members) and adds no operator."""
+    operator_to_ms = collections.Counter()
+    for operation, ns in zip(operations, device_ns, strict=True):
+        if ns:
+            operator_to_ms[get_operator_name(operation)] += ns / 1e6
+    return operator_to_ms
+
+
+def sum_micro_batch_work(launched_micro_batches) -> dict:
+    """The report's FLOPs and operator ms of a firing's micro-batches on the traced rank: each
+    `(operations, device ns, launch count)` traced micro-batch's (`count_flops`, `sum_operator_ms`)
+    times its count."""
+    hardware_flops = model_flops = 0
+    operator_to_ms = collections.Counter()
+    for operations, device_ns, launch_count in launched_micro_batches:
+        run_hardware_flops, run_model_flops = count_flops(operations)
+        hardware_flops += run_hardware_flops * launch_count
+        model_flops += run_model_flops * launch_count
+        for operator, ms in sum_operator_ms(operations, device_ns).items():
+            operator_to_ms[operator] += ms * launch_count
+    return {
+        "micro_batch_hardware_flops": hardware_flops,
+        "micro_batch_model_flops": model_flops,
+        "micro_batch_operator_to_ms": dict(operator_to_ms),
+    }
+
+
 def tally_launches(micro_batches, warm, first, other, is_split: bool):
     """A firing's `(engine_launches, sim_calls, engine_report, closing_launches)` (`firing_cost`)
     from its collected launches: the closing (`warm`, with `first` before it when the first launch
@@ -650,9 +708,11 @@ def firing_cost(
     option off, launched for every other micro-batch (None: each mini-batch holds one):
     `engine_launches` then counts the closing program once a mini-batch and the other for the rest.
     A traced part with no operation, the gradient sync once the buckets were issued in backward, is
-    launched nowhere and reported at 0 s. Every launch is issued (`issue_launch`) before any is
-    collected, and every one issued has ended before the first error is raised; they are collected
-    in this order whatever order they complete in.
+    launched nowhere and reported at 0 s. The report also holds the traced rank's FLOPs and operator
+    ms over the micro-batches' launches (`sum_micro_batch_work`) and the operator ms of the
+    mini-batch parts, each run once (`mini_batch_operator_to_ms`). Every launch is issued
+    (`issue_launch`) before any is collected, and every one issued has ended before the first error
+    is raised; they are collected in this order whatever order they complete in.
     """
     from .routing import all_to_all_splits
 
@@ -672,6 +732,7 @@ def firing_cost(
         return issued[-1]
 
     scopes = {}
+    mini_batch_operator_to_ms = collections.Counter()
     first_issue_ns = first_issue_ns or {}
     first = other = other_reads = None
     try:
@@ -680,6 +741,7 @@ def firing_cost(
             if not scope.operations:
                 continue
             scope_ns = eager_device_ns(scope_cost, engine.eager_kernel_gap_ns)
+            mini_batch_operator_to_ms.update(sum_operator_ms(scope.operations, scope_ns))
             scope_host_ns = list(scope_cost.host_ns)
             scopes[name] = issue(scope.op_graph(scope_ns, scope_host_ns, {}))
             if name in first_issue_ns:
@@ -714,6 +776,10 @@ def firing_cost(
     micro_batch_label_to_ms = label_to_ms_by_launch(
         ((reads, closing_launches), (other_reads, other_launches))
     )
+    launched_micro_batches = [(workload.operations, durations_ns, closing_launches)]
+    if non_closing is not None:
+        other_ns = eager_device_ns(other_reads.micro_batch, engine.eager_kernel_gap_ns)
+        launched_micro_batches.append((non_closing.workload.operations, other_ns, other_launches))
     # `update` adds, so a label whose sum is at most 0 stays (`+` would drop it)
     mini_batch_label_to_ms = collections.Counter()
     for scope in reads.scopes.values():
@@ -721,6 +787,8 @@ def firing_cost(
     report = {
         "micro_batch_label_to_ms": dict(micro_batch_label_to_ms),
         "mini_batch_label_to_ms": dict(mini_batch_label_to_ms),
+        **sum_micro_batch_work(launched_micro_batches),
+        "mini_batch_operator_to_ms": dict(mini_batch_operator_to_ms),
         "engine_launches": engine_launches,
         "sim_calls": sim_calls,
         "operations": len(workload.operations),
