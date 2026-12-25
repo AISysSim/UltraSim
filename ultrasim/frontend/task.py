@@ -10,7 +10,7 @@ import time
 from collections import Counter
 from collections.abc import Mapping
 from concurrent.futures import Future
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, TypeVar
 
@@ -77,13 +77,20 @@ class TaskResult:
     its framework step charges, each once with its uses; the pricer of its op calls (None: it
     prices none); the host profile it read (None: it reads none); and the device ms priced at each
     pricing label (`label_to_ms`), each price counted as many times as the work runs it, so the ms
-    at a label is the device time that label contributed."""
+    at a label is the device time that label contributed. A Megatron training firing also carries
+    the traced rank's recorded FLOPs over its forward and backward passes, with the operations run
+    again inside activation recomputation (`rank_hardware_flops`) and without them
+    (`rank_model_flops`), and that rank's device ms by operator name (`operator_to_ms`), the closing
+    parts' among them; other work leaves these empty."""
 
     phases: tuple[Phase, ...]
     sim_calls: tuple[SimCall, ...]
     pricer: object | None
     host_profile: object | None
     label_to_ms: Mapping[str, float]
+    rank_hardware_flops: int = 0
+    rank_model_flops: int = 0
+    operator_to_ms: Mapping[str, float] = field(default_factory=dict)
 
     @property
     def seconds(self) -> float:

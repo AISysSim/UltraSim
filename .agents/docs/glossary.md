@@ -55,6 +55,9 @@ messages and replies.
 | `end-to-end speedup` | The wall time of the matched MTP process, from its launch to its exit with the result written, its binary already built ÷ the end-to-end time |
 | `kernel resource usage` | The registers, shared bytes and stack bytes that ptxas reports for a cubin, and the blocks a SM that the driver reports at its first launch, recorded beside the cubin |
 | `closing micro-batch` | The last micro-batch of a Megatron mini-batch. Under `overlap_grad_reduce` it issues the gradient bucket reductions in its backward pass; the other micro-batches issue none |
+| `MFU` | Model FLOPs utilization of a Megatron training simulation (`mfu` of `metrics.json`): the FLOPs of its forward and backward passes, without recomputed operations, ÷ what its training GPUs do at their 16-bit dense matrix-multiply peak in `train_step_s` |
+| `HFU` | Hardware FLOPs utilization (`hfu` of `metrics.json`): as `MFU`, with the FLOPs of the recomputed operations |
+| `recomputed operation` | A forward operation that activation recomputation runs again inside the backward pass (`Operation.recomputed`). `HFU` counts its FLOPs; `MFU` does not |
 | `Trace` | What the recorder saw on one rank: operations in call order, no time (layer 1). Not a Chakra trace, not the public `ultrasim.trace` block and not a `TraceRecord` |
 | `Chakra trace` | The `.et` file of one rank, in the form ASTRA-sim reads. The `chakra_et` section names its files; the Chakra conversion turns them into an `OpGraph` |
 | `ultrasim.trace`; `Traces` | The public block that records a custom model, and the object it leaves: an `OpGraph` and the config it runs on |

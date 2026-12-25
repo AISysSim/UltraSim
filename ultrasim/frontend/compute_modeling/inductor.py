@@ -87,10 +87,16 @@ def fused_groups(sequence: list, run_group_key) -> list:
 EXTERN_ATEN_DIRECTORIES = ("aten.mm", "aten.addmm", "aten.bmm")
 
 
+def is_extern_directory(op_directory: str) -> bool:
+    """Whether Inductor leaves a call of the op whose profiling-table directory is `op_directory`
+    (`aten.mm`) to its own GPU kernel: a library GEMM or an op outside aten (a framework's or custom
+    GPU kernel)."""
+    return op_directory in EXTERN_ATEN_DIRECTORIES or not op_directory.startswith("aten.")
+
+
 def is_extern(item: OpCall) -> bool:
-    """Whether Inductor leaves `item` to its own GPU kernel: a library GEMM or a call of an op
-    outside aten (a framework's or custom GPU kernel)."""
-    return item.op_directory in EXTERN_ATEN_DIRECTORIES or not item.op_directory.startswith("aten.")
+    """Whether Inductor leaves `item` to its own GPU kernel (`is_extern_directory`)."""
+    return is_extern_directory(item.op_directory)
 
 
 def is_reduction_op(name: str) -> bool:

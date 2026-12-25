@@ -8,6 +8,8 @@ shipped one, which always holds its GPU's runs."""
 
 import json
 
+import pytest
+
 import ultrasim
 from tests.builders import machine_profile_dir, tiny_hf_config, workload_file
 from ultrasim.experiment import Experiment
@@ -122,16 +124,21 @@ def test_serving_memory_too_small_to_launch(tmp_path):
     assert "requests" not in derived
 
 
-def test_training_experiment(tmp_path):
-    sequences = [{"prompt_length": 64}] * 2
-    experiment = Experiment.from_dict(
+def build_training_experiment(
+    directory, gpu_count: int = 2, global_batch_size: int = 2, **options
+) -> Experiment:
+    """Two steps of `global_batch_size` 64-token sequences on a tiny llama, one sequence a
+    micro-batch, data parallel over `gpu_count` GPUs, with `options` added; its inputs are written
+    in `directory`."""
+    sequences = [{"prompt_length": 64}] * global_batch_size
+    return Experiment.from_dict(
         {
-            "model": str(tiny_hf_config(tmp_path, "llama")),
+            "model": str(tiny_hf_config(directory, "llama")),
             "hardware": {
                 "gpu": "H20",
-                "gpus": 2,
+                "gpus": gpu_count,
                 "machine_profile": str(
-                    machine_profile_dir(tmp_path, gpu_count=2, leaf_switch=True)
+                    machine_profile_dir(directory, gpu_count=gpu_count, leaf_switch=True)
                 ),
             },
             "training": {
@@ -139,14 +146,27 @@ def test_training_experiment(tmp_path):
                 "options": {
                     "tensor_model_parallel_size": 1,
                     "pipeline_model_parallel_size": 1,
-                    "global_batch_size": 2,
+                    "global_batch_size": global_batch_size,
                     "micro_batch_size": 1,
+                    **options,
                 },
-                "gpus": [0, 1],
+                "gpus": list(range(gpu_count)),
             },
-            "workload": {"file": str(workload_file(tmp_path, [{"sequences": sequences}] * 2))},
+            "workload": {"file": str(workload_file(directory, [{"sequences": sequences}] * 2))},
         }
     )
+
+
+@pytest.fixture(scope="module")
+def base_training_out(tmp_path_factory):
+    """The output directory of `build_training_experiment` at its defaults."""
+    directory = tmp_path_factory.mktemp("base_training")
+    ultrasim.simulate(build_training_experiment(directory), out=directory / "out")
+    return directory / "out"
+
+
+def test_training_experiment(tmp_path):
+    experiment = build_training_experiment(tmp_path)
 
     ultrasim.simulate(experiment, out=tmp_path / "first")
     ultrasim.simulate(experiment, out=tmp_path / "second")
@@ -165,3 +185,91 @@ def test_training_experiment(tmp_path):
     assert over["memory_headroom_bytes"] < 0
     assert over["memory_fit"] == "out_of_memory"
     assert over["train_step_s"] == first["train_step_s"]
+
+
+def test_training_reports_utilization(base_training_out):
+    metrics = written_metrics(base_training_out)
+
+    assert 0 < metrics["mfu"] <= metrics["hfu"] <= 1
+    # nothing is recomputed
+    assert metrics["hardware_flops"] == metrics["model_flops"]
+    # the H20's 148 TFLOPS on 2 GPUs
+    assert metrics["peak_flops_per_s"] == 148e12
+    capacity_flops = 2 * 148e12 * metrics["train_step_s"]
+    assert metrics["mfu"] == pytest.approx(metrics["model_flops"] / capacity_flops)
+    breakdown = (base_training_out / "breakdown.md").read_text(encoding="utf-8")
+    assert "\n\n## Operators\n\n" in breakdown
+
+
+def test_training_model_flops_hand_count(base_training_out):
+    """The matrix multiplies and attention of the tiny llama, counted from its shapes."""
+    tokens, sequence_count, layer_count = 64, 4, 2
+    hidden, feed_forward, vocabulary = 64, 256, 1024
+    heads, kv_heads, head_dim = 4, 2, 16
+    # (in, out) of each linear layer; the gated feed-forward's first makes the gate and the value
+    layer_linears = [
+        (hidden, (heads + 2 * kv_heads) * head_dim),
+        (heads * head_dim, hidden),
+        (hidden, 2 * feed_forward),
+        (feed_forward, hidden),
+    ]
+    linears = layer_linears * layer_count + [(hidden, vocabulary)]
+    linear_flops = sum(2 * tokens * inputs * outputs for inputs, outputs in linears)
+    # twice the forward: the input's gradient and the weight's, the first linear layer's input
+    # included, since the embedding before it is trained
+    linear_backward_flops = 2 * linear_flops
+    # a causal query attends the keys up to itself; scores and output each take a multiply and an
+    # add per pair and head element
+    causal_pairs = tokens * (tokens + 1) // 2
+    attention_flops = layer_count * 2 * 2 * heads * causal_pairs * head_dim
+    # the gradients of the two products take twice the forward, and the scores are computed again
+    attention_backward_flops = 2.5 * attention_flops
+    hand_count = sequence_count * (
+        linear_flops + linear_backward_flops + attention_flops + attention_backward_flops
+    )
+
+    model_flops = written_metrics(base_training_out)["model_flops"]
+    assert model_flops == pytest.approx(hand_count, rel=0.01)
+
+
+def test_training_flops_match_across_data_parallel(tmp_path):
+    gpu_count_to_model_flops = {}
+    for gpu_count in (2, 4):
+        directory = tmp_path / str(gpu_count)
+        directory.mkdir()
+        experiment = build_training_experiment(directory, gpu_count, global_batch_size=4)
+        ultrasim.simulate(experiment, out=directory / "out")
+        gpu_count_to_model_flops[gpu_count] = written_metrics(directory / "out")["model_flops"]
+
+    assert gpu_count_to_model_flops[2] == gpu_count_to_model_flops[4]
+
+
+def test_training_flops_under_overlap_grad_reduce(tmp_path):
+    """Two micro-batches a mini-batch: with the option, the closing one and the other are two
+    traced micro-batches with a launch count each."""
+    option_to_model_flops = {}
+    for is_overlapped in (False, True):
+        directory = tmp_path / str(is_overlapped)
+        directory.mkdir()
+        experiment = build_training_experiment(
+            directory, global_batch_size=4, overlap_grad_reduce=is_overlapped
+        )
+        ultrasim.simulate(experiment, out=directory / "out")
+        option_to_model_flops[is_overlapped] = written_metrics(directory / "out")["model_flops"]
+
+    assert option_to_model_flops[True] == option_to_model_flops[False]
+
+
+def test_training_recomputation_adds_hardware_flops(tmp_path, base_training_out):
+    experiment = build_training_experiment(
+        tmp_path,
+        recompute_granularity="full",
+        recompute_method="uniform",
+        recompute_num_layers=1,
+    )
+    ultrasim.simulate(experiment, out=tmp_path / "out")
+
+    metrics = written_metrics(tmp_path / "out")
+    assert metrics["hardware_flops"] > metrics["model_flops"]
+    assert metrics["hfu"] > metrics["mfu"]
+    assert metrics["model_flops"] == written_metrics(base_training_out)["model_flops"]

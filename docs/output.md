@@ -39,7 +39,27 @@ A row of `timeline.jsonl` has `arrival_ns`, `queued_ns`, `first_scheduled_ns`, `
 
 | Metric | Description |
 | --- | --- |
-| `train_step_s` | The time of one training step. |
+| `train_step_s` | The time of one training step: every optimizer step of the workload. |
+| `model_flops` | The FLOPs of the forward and backward passes on all training GPUs, over every optimizer step of the workload, without the operations that activation recomputation runs again. |
+| `hardware_flops` | As `model_flops`, with the operations that activation recomputation runs again. |
+| `peak_flops_per_s` | The 16-bit dense matrix-multiply peak of one accelerator: `peak_tflops_mm` of the machine profile x 1e12. |
+| `mfu` | Model FLOPs utilization: `model_flops` / (`peak_flops_per_s` x count of training GPUs x `train_step_s`). |
+| `hfu` | Hardware FLOPs utilization: `hardware_flops` / (`peak_flops_per_s` x count of training GPUs x `train_step_s`). |
+
+Only Megatron training writes `model_flops`, `hardware_flops`, `peak_flops_per_s`, `mfu` and `hfu`. torchtitan,
+serving and the other workload sources write none of them.
+
+`mfu` and `hfu` are fractions of the peak. Their names have no unit suffix. They are an exception to the rule that
+each name ends with its unit.
+
+The two FLOP totals follow these rules:
+
+- Only an operator with a FLOP formula counts FLOPs: the matrix multiplies, the attention calls and some
+  Transformer Engine kernels. Every other operator counts 0.
+- The closing parts (gradient sync, optimizer step and gradient zeroing) are in neither total. Their time is in
+  `train_step_s`.
+- The totals come from the recorded operations. `mfu` therefore differs from an MFU that you compute from a
+  closed-form FLOP count of the model.
 
 ### Chakra ET, SimAI and traced PyTorch code
 
@@ -75,6 +95,18 @@ SimReport(
 | `seconds` | The whole time. |
 | `compute_s` | The time in GPU computation. |
 | `collective_s` | The time in collectives. |
+
+For Megatron training only, `breakdown.md` also holds a table under the heading `## Operators`. It lists the five
+operators with the most device time on the traced rank (rank 0).
+
+| Column | Description |
+| --- | --- |
+| `operator` | The qualified op name. The operations of a compiled region count under the region's name, except an extern call. |
+| `device_s` | The device time of the operator on the traced rank. |
+| `share` | `device_s` divided by the compute-kernel time of the traced rank. |
+
+The compute-kernel time covers the forward pass, the backward pass and the closing parts, with the eager kernel
+gap. Collectives are not in the operator times or in the compute-kernel time.
 
 ### Memory
 
