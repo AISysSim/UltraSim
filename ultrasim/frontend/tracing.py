@@ -186,6 +186,11 @@ class Operation:
     innermost module they ran in, whether they ran in its backward, and the compiled region
     (`compiled_regions`) they ran in, if any. `reads` and `writes` are the tensors it reads and
     writes, each as (its storage's id in the trace, its offset, its bytes).
+
+    `output_shapes` is the shape of each tensor a compute call returns, in order: an in-place or
+    `out=` call returns the tensor it wrote. It is empty for a call that writes into its arguments
+    and returns nothing (the written tensors are in `arguments`), and for a collective, a wait and
+    a host sync.
     """
 
     name: str
@@ -199,6 +204,7 @@ class Operation:
     module: str = ""
     backward: bool = False
     shapes: tuple[tuple[int, ...], ...] = ()
+    output_shapes: tuple[tuple[int, ...], ...] = ()
     # the qualified name of an op outside aten (a registered custom op, or a function or Triton
     # kernel `fakify` records); empty for a dispatcher op `name` alone names
     op_name: str = ""
@@ -383,6 +389,7 @@ def record_operator(op_name: str, arguments, outputs) -> None:
             op_name=op_name,
             arguments=recorded,
             bytes=_tensor_bytes(arguments) + _tensor_bytes(outputs),
+            output_shapes=_tensor_shapes(outputs),
             reads=recorder.tensors(arguments),
             writes=recorder.tensors(outputs),
             **recorder._attribution(),
@@ -1157,6 +1164,7 @@ class _Recorder(TorchDispatchMode):
                 bytes=_calculate_moved_bytes(func, packet, args, kwargs, output, _tensor_bytes),
                 shapes=_tensor_shapes((args, _read_keywords(func, kwargs)))
                 + _tensor_shapes(output),
+                output_shapes=_tensor_shapes(output),
                 reads=self.tensors((args, kwargs)),
                 writes=self.tensors(output),
                 pointwise=pointwise,
