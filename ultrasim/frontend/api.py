@@ -60,10 +60,10 @@ def kernel_config(experiment: Experiment):
 def warn_uncalibrated(calibrated: bool, has_caller_pricer: bool = False) -> None:
     """One `WARNING` line for a simulation whose GPU no calibration run holds: its op call times
     are datasheet estimates, or with `has_caller_pricer` those of the pricer passed to `trace`."""
-    from ultrasim.machine_profile import calibrate_hint, caller_pricer_hint
+    from ultrasim.machine_profile import CALLER_PRICER_HINT, calibrate_hint
 
     if not calibrated:
-        print(f"WARNING {caller_pricer_hint if has_caller_pricer else calibrate_hint}", flush=True)
+        print(f"WARNING {CALLER_PRICER_HINT if has_caller_pricer else calibrate_hint}", flush=True)
 
 
 def trace(
