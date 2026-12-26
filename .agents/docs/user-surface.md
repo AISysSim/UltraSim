@@ -30,7 +30,8 @@ rules name its entries and names.
   take an object built in code.
 
 - **A custom model is traced with `ultrasim.trace`, as a `with` block or a decorator.** It is one
-  entry in two forms; a second tracing entry would be two paths to one action.
+  entry in two forms; a second tracing entry would be two paths to one action. `ultrasim.trace`
+  takes a pricer (`ultrasim.Pricer`); an Experiment takes no pricer.
 
 - **The one install works from the docs alone, judged from the user's side.** Training, serving
   and engine-only simulations each execute from the one install by following the docs, on a clean machine. An install
