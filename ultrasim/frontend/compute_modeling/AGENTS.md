@@ -99,15 +99,16 @@ never times compute, and the tables never time communication.
   kernel: that would take a compile for every group, shape, model and compiler version, and
   calibration would never end.
 
-- **A call is priced by lookup, then on its token line, else by its op's efficiency model.** A
-  token-level op call's shape is fixed by the experiment up to its step's token count (the
-  sampler's request count): its key writes each such size as an expression of that count, and its
-  points are one line over it. A call between two points of its line reads the time linear
-  between them, labelled `interpolated`: no point measured it and no efficiency model estimated
-  it, so it is neither `measured` nor an unmeasured point. An attention call's time depends on
-  each request's (query, KV) lengths, which no finite table holds. Its op's own efficiency model,
-  learned from a sample of the op's points, prices every batch the table does not hold. Any other
-  call the table lacks, off its line or on no line, is priced by the fallback.
+- **The built-in GPU pricing prices a call by lookup, then on its token line, else by its op's
+  efficiency model.** `ultrasim.trace` takes a `Pricer` in place of the built-in GPU pricing
+  (search for `class Pricer`). A token-level op call's shape is fixed by the experiment up to its
+  step's token count (the sampler's request count): its key writes each such size as an expression
+  of that count, and its points are one line over it. A call between two points of its line reads
+  the time linear between them, labelled `interpolated`: no point measured it and no efficiency
+  model estimated it, so it is neither `measured` nor an unmeasured point. An attention call's
+  time depends on each request's (query, KV) lengths, which no finite table holds. Its op's own
+  efficiency model, learned from a sample of the op's points, prices every batch the table does
+  not hold. Any other call the table lacks, off its line or on no line, is priced by the fallback.
 
 - **A call that differs from a profiled call only in its work keeps that call's efficiency.** An
   excess of one call over another on the same GPU kernels, such as a hot expert-parallel rank's
@@ -159,10 +160,11 @@ never times compute, and the tables never time communication.
 - **A record is a reading independent of the table it judges.** A value derived from the table's
   own efficiency model passes by construction, and a later change can never fail it.
 
-- **A call the table lacks is estimated, counted and labelled, never refused.** An op call that an
-  efficiency model prices counts as an unmeasured point (`metrics.json["unmeasured_points"]`), and
-  the simulation reports the share of its device time at each label (`label_to_time_fraction`). A
-  user who never calibrates still gets a simulation, and its first line says it is uncalibrated.
+- **The built-in GPU pricing estimates, counts and labels a call the table lacks, and never
+  refuses it.** An op call that an efficiency model prices counts as an unmeasured point
+  (`metrics.json["unmeasured_points"]`), and the simulation reports the share of its device time at
+  each label (`label_to_time_fraction`). A user who never calibrates still gets a simulation, and
+  its first line says it is uncalibrated.
   A GPU with no table of its own is priced on the default calibration's GPU table: it reads none of that
   table's times, because another GPU's times do not carry, and its efficiency models learn at the
   shipped GPU's peaks.
