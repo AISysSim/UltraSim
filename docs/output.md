@@ -123,13 +123,14 @@ Training, serving and traced PyTorch code report the GPU memory of one rank.
 ### How much was measured
 
 UltraSim predicts the time of each GPU operation from a [calibration](calibration.md). It estimates the operations
-that the calibration did not measure.
+that the calibration did not measure. A [pricer](python.md#use-your-own-pricer) passed to `ultrasim.trace` gives
+the operation times in the place of UltraSim.
 
 | Metric | Description |
 | --- | --- |
 | `calibrated` | `false` when there is no measurement for the GPU type. |
 | `unmeasured_points` | The count of values that the simulation estimated. |
-| `label_to_time_fraction` | The share of the GPU time from each source below. |
+| `label_to_time_fraction` | The share of the device time from each source below. |
 
 | Source | Description |
 | --- | --- |
@@ -139,8 +140,13 @@ that the calibration did not measure.
 | `attention_efficiency` | An attention, predicted from the other measurements of the same attention. |
 | `fallback_efficiency` | Predicted from the measurements of all operations. |
 | `attention_efficiency_uncalibrated_gpu`, `fallback_efficiency_uncalibrated_gpu` | The same two predictions, from the shipped H20 measurements. |
+| `custom` | Returned by a [pricer](python.md#use-your-own-pricer) that was passed to `ultrasim.trace`. |
 
-`measured` and `interpolated` are measurements. The others are estimates.
+`measured` and `interpolated` are measurements. `custom` is neither a measurement nor an estimate of UltraSim.
+The others are estimates.
+
+With a pricer, `calibrated` still describes the GPU of the machine profile, and `unmeasured_points` counts no
+operation time, only the values that UltraSim estimated for the host time and the memory.
 
 ## Links
 
