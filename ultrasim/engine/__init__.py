@@ -21,8 +21,8 @@ if TYPE_CHECKING:
 @dataclass
 class Traces:
     """`workload` and `config` are None while an `ultrasim.trace` block is open, and stay None when
-    it `raised`; `pricing` holds how the durations it was traced with were priced, `calibrated` and
-    `unmeasured_points` (`{}` from disk)."""
+    it `raised`; `pricing` holds how the durations it was traced with were priced, `calibrated`,
+    `unmeasured_points` and `label_to_time_fraction` (`{}` from disk)."""
 
     workload: OpGraphBytes | None
     """Every rank's operations, as the `OpGraph` the lowering reads; None while the block is open
@@ -30,7 +30,8 @@ class Traces:
     config: SimConfig | None
     """The config the traces run on; None while the block is open or raised."""
     pricing: dict = field(default_factory=dict)
-    """How the durations were priced: `calibrated` and `unmeasured_points`."""
+    """How the durations were priced: `calibrated`, `unmeasured_points` and
+    `label_to_time_fraction`."""
     memory: dict = field(default_factory=dict)
     """The memory metrics of the traced rank (`ultrasim.frontend.memory.report_memory`); `{}` from
     disk: a trace file holds no memory."""

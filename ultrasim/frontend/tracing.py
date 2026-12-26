@@ -1623,10 +1623,13 @@ def record(
 class Tracing:
     """`ultrasim.trace`'s object. As a `with` block it yields an empty `Traces` and fills it on
     exit; as a decorator each call of the step records it anew and returns a new `Traces`. On exit
-    each op call takes its time from the machine's profiling tables in the eager `kernel_only` mode,
-    each operation its host issue time, and the config is the machine cut to `gpus`, the first
-    `world_size` GPUs when unset; an op call or host row the machine's calibration lacks is
-    estimated, and `Traces.pricing` records how the times were priced."""
+    `pricer` (`ultrasim.Pricer`) gives each operation that launches a GPU kernel its device time:
+    the caller's, or when None the built-in GPU pricing (`operator_cost.GpuPricer`), which reads the
+    machine's profiling tables in the eager `kernel_only` mode and estimates an op call they lack.
+    Whichever it is, each operation takes its host issue time from the machine's host profile, a row
+    it lacks estimated, and the memory report is the machine's; the config is the machine cut to
+    `gpus`, the first `world_size` GPUs when unset. `Traces.pricing` records how the times were
+    priced. A recording with a compiled region (`compiled_regions`) is refused."""
 
     def __init__(
         self,
@@ -1636,11 +1639,13 @@ class Tracing:
         model: torch.nn.Module | None,
         device: torch.device | str,
         gpus=None,
+        pricer=None,
     ) -> None:
         from ultrasim.engine.config.sim_config import SimConfig
 
         config = machine.sim_config(range(world_size) if gpus is None else gpus)
         self.machine = machine
+        self.pricer = pricer
         self.gpu = next(
             node["gpu_type"]
             for node in config["machine"]["topology"]["nodes"]
@@ -1681,24 +1686,44 @@ class Tracing:
         from ultrasim.frontend.compute_modeling.pricing import build_pricing_report
         from ultrasim.frontend.memory import format_memory_section, report_memory
         from ultrasim.frontend.memory.scratch import calculate_peak_with_scratch
-        from ultrasim.frontend.operator_cost import build_recording_pricer, cost
+        from ultrasim.frontend.operator_cost import (
+            GpuPricer,
+            build_operation_op_calls,
+            build_recording_pricer,
+            calculate_host_ns,
+            price_operations,
+        )
 
+        operations = recording.operations
+        for index, operation in enumerate(operations):
+            if operation.fused:
+                raise NotImplementedError(
+                    f"ultrasim.trace prices each operation alone, and operation {index} "
+                    f"({operation.name}) is in the compiled region {operation.fused}, whose "
+                    "operations are priced as one fused kernel"
+                )
         machine = self.machine
-        pricer = build_recording_pricer(machine, self.gpu)
+        # built under a caller's pricer too: the memory report reads its scratch bytes
+        recording_pricer = build_recording_pricer(machine, self.gpu)
+        gpu_pricer = GpuPricer(recording_pricer)
+        pricer = gpu_pricer if self.pricer is None else self.pricer
         host = machine.host_profile()
-        charged = cost(recording.operations, pricer, host, "kernel_only")
-        traces.workload = recording.op_graph(list(charged.device_ns), list(charged.host_ns), {})
+        calls = build_operation_op_calls(operations)
+        device_ns, total_ms = price_operations(operations, calls, pricer)
+        host_ns = calculate_host_ns(operations, calls, host)
+        label_to_ms = gpu_pricer.label_to_ms if self.pricer is None else {"custom": total_ms}
+        traces.workload = recording.op_graph(device_ns, host_ns, {})
         traces.config = self.config
         non_torch_bytes, is_non_torch_measured = machine.get_trainer_non_torch_bytes()
         peak_memory = calculate_peak_with_scratch(
-            recording, pricer.op_call_pricer, machine.workspace_bytes
+            recording, recording_pricer.op_call_pricer, machine.workspace_bytes
         )
         traces.memory = report_memory(peak_memory, non_torch_bytes, machine.gpu_memory_bytes)
         traces.memory_section = format_memory_section(peak_memory, non_torch_bytes)
         traces.pricing = build_pricing_report(
             machine.is_calibrated,
-            [pricer],
+            [recording_pricer],
             [host],
-            charged.label_to_ms,
+            label_to_ms,
             is_non_torch_measured,
         )
