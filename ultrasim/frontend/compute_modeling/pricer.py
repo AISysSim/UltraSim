@@ -17,13 +17,14 @@ class Pricer(Protocol):
     After the traced block ends, `price` is called once for each priced operation, in the order of
     the recording. Which operations are priced is the GPU pricing's rule: one that launches no GPU
     kernel is not. So a contiguous copy, a collective, a wait and a host sync are never asked about
-    and take 0 ns on the device, also on a device where a copy takes time; a view is not recorded.
+    and take 0 ns on the device, also on a device where a copy takes time; so does a view.
     """
 
     def price(self, operation) -> float:
         """The time of `operation` on the device in milliseconds: a finite real number, 0 or more,
         for every operation asked about; 0 is valid for one the pricer does not model. Any other
-        value is refused with a `ValueError`, and an exception raised here is passed on.
+        value, and a time of 2**64 ns or more, is refused with a `ValueError`, and an exception
+        raised here is passed on.
 
         `operation` is the recorded `ultrasim.frontend.tracing.Operation`, which a pricer reads and
         does not change. It may rely on these fields and no others:
