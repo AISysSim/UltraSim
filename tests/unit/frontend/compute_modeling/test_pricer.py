@@ -216,6 +216,10 @@ def test_pricer_keeps_host_and_memory(machine):
     }
     assert priced.memory == default.memory
     assert priced.memory_section == default.memory_section
+    assert priced.pricing["calibrated"] == default.pricing["calibrated"]
+    # the GPU pricing estimates the two priced op calls; a caller's pricer leaves it unasked
+    assert default.pricing["unmeasured_points"] - priced.pricing["unmeasured_points"] == 2
+    assert default.pricing["label_to_time_fraction"] == {"fallback_efficiency": 1.0}
 
 
 def test_pricer_returns_zero(machine):
@@ -236,8 +240,21 @@ def test_pricer_returns_zero(machine):
         (None, "None"),
         # no float holds it
         (10**400, "1" + "0" * 400),
+        # 1e309 ns, a float product that is infinite
+        (1e303, "1e+303"),
+        # 1e20 ns, above the uint64 the `OpGraph` holds
+        (1e14, "100000000000000.0"),
     ],
-    ids=["negative", "nan", "infinity", "string", "none", "beyond_float"],
+    ids=[
+        "negative",
+        "nan",
+        "infinity",
+        "string",
+        "none",
+        "beyond_float",
+        "infinite_ns",
+        "beyond_uint64",
+    ],
 )
 def test_trace_rejects_wrong_time(machine, returned, text):
     pricer = CallablePricer(lambda operation: returned if operation.name == "max.dim" else 1.0)

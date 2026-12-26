@@ -138,11 +138,12 @@ reads the operation and must not change it. It can rely on these fields, and on 
 A pricer is asked only about an operation that starts a GPU kernel. It is never asked about a copy that needs no
 kernel, such as `clone()` of a contiguous tensor, a collective, a wait, or a point at which the host waits for the
 GPU. Each of these takes 0 ns on the device, and the time of a collective comes from the network simulation. A view
-is not recorded. This rule comes from the GPU pricing. It also applies to a device on which a copy takes time.
+also takes 0 ns, and a pricer is never asked about it. This rule comes from the GPU pricing. It also applies to a device on which a copy takes time.
 
 A pricer returns a time for every operation that it is asked about. UltraSim does not put its own price in the
 place of that time. 0 is valid, for example for an operation that your pricer does not model. A negative,
-infinite or NaN value, or a value that is not a number, raises a `ValueError` that names the operation.
+infinite or NaN value, a value that is not a number, or a time of 2^64 ns or more raises a `ValueError` that
+names the operation.
 
 A pricer decides only the time of an operation on the device:
 

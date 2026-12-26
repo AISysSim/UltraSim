@@ -260,20 +260,21 @@ def price_operations(
     """The device ns of each of `operations`, one entry an operation, and the sum of the ms
     `pricer` returned. It is asked about each operation that `calls` (`build_operation_op_calls`)
     holds an op call of, in order; any other has 0 ns. Raises `ValueError` for a returned value
-    that is no finite real number of 0 or more."""
+    that is no finite real number of 0 or more, or is 2**64 ns or more."""
     device_ns = [0] * len(operations)
     total_ms = 0.0
     for index in sorted(calls):
         operation = operations[index]
         ms = pricer.price(operation)
         try:
-            is_time = isinstance(ms, numbers.Real) and math.isfinite(ms) and ms >= 0
+            # the `OpGraph` holds a duration as a uint64 of ns
+            is_time = isinstance(ms, numbers.Real) and 0 <= float(ms) * 1e6 < 2**64
         except OverflowError:  # an integer no float holds
             is_time = False
         if not is_time:
             raise ValueError(
                 f"the pricer returned {ms!r} for operation {index} ({operation.name}); an "
-                "operation's time is a finite number of milliseconds, 0 or more"
+                "operation's time is a finite number of milliseconds, 0 or more and under 2**64 ns"
             )
         # a NumPy scalar of low precision would round, or overflow, in the product with 1e6
         ms = float(ms)
