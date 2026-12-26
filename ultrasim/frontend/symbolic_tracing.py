@@ -403,6 +403,7 @@ class _SymbolicRecorder(tracing._Recorder):
                     func, packet, args, kwargs, output, self._tensor_bytes
                 ),
                 shapes=tracing._tensor_shapes(read) + tracing._tensor_shapes(output),
+                output_shapes=tracing._tensor_shapes(output),
                 reads=self.tensors((args, kwargs)),
                 writes=self.tensors(output),
                 pointwise=pointwise,

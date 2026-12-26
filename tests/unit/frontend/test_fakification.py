@@ -74,6 +74,11 @@ def test_extension_function_recorded_with_fake_outputs(extension):
     assert extension.double_rows is binascii.crc32
 
 
+def test_extension_function_states_output_shapes(extension):
+    [operation] = record_non_aten_calls(lambda activations: extension.double_rows(activations))
+    assert operation.output_shapes == ((8, 8),)
+
+
 def test_extension_function_rejects_unregistered(extension):
     with pytest.raises(UnregisteredOpError, match=f"{EXTENSION}.unregistered"):
         record_non_aten_calls(lambda activations: extension.unregistered(activations))
@@ -104,6 +109,7 @@ def test_triton_kernel_recorded_without_registration():
     assert (launch.op_name, positional) == (f"{__name__}.copy_scaled", ())
     assert {"source", "target", "count", "block", "grid"} <= set(keywords)
     assert (keywords["count"], keywords["block"], tuple(keywords["grid"])) == (32, 32, (1,))
+    assert launch.output_shapes == ()
 
 
 @torch.library.custom_op("ultrasim_test::kv_write", mutates_args=())

@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 UltraSim Team
 # SPDX-License-Identifier: Apache-2.0
 
-"""The recorder on a toy model under `FakeTensorMode`: its direction marks and module names."""
+"""The recorder on a toy model under `FakeTensorMode`: its direction marks, module names and
+returned shapes."""
 
 import torch
 import torch.distributed as dist
@@ -11,6 +12,22 @@ from ultrasim.engine.lowering import CollectiveKind
 from ultrasim.frontend import tracing
 
 hidden_size = 8
+
+
+class Calling(torch.nn.Module):
+    def __init__(self, call):
+        super().__init__()
+        self.call = call
+
+    def forward(self, *tensors):
+        return self.call(*tensors)
+
+
+def record_output_shapes(module, *input_shapes):
+    """Each operation `module` records on inputs of `input_shapes`, as (name, output shapes)."""
+    with tracing.record(world_size=1, model=module) as recording:
+        module(*(torch.randn(shape) for shape in input_shapes))
+    return [(operation.name, operation.output_shapes) for operation in recording.operations]
 
 
 def test_recording_marks_backward_operations():
@@ -48,3 +65,32 @@ def test_recording_names_innermost_module():
         ("addmm.default", "Sequential.0.linear"),
         ("addmm.default", "Sequential.1.linear"),
     ]
+
+
+def test_output_shapes_state_returned_tensor():
+    linear = torch.nn.Linear(64, 32, device="meta")
+    assert record_output_shapes(linear, (16, 64)) == [("addmm.default", ((16, 32),))]
+
+
+def test_output_shapes_state_each_returned_tensor():
+    module = Calling(lambda activations: torch.max(activations, dim=1))
+    assert record_output_shapes(module, (16, 32)) == [("max.dim", ((16,), (16,)))]
+
+
+def test_output_shapes_state_out_argument():
+    module = Calling(lambda left, right, target: torch.add(left, right, out=target))
+    recorded = record_output_shapes(module, (16, 32), (16, 32), (16, 32))
+    assert recorded == [("add.out", ((16, 32),))]
+
+
+def test_output_shapes_state_in_place_target():
+    module = Calling(lambda target: target.add_(1))
+    assert record_output_shapes(module, (16, 32)) == [("add_.Tensor", ((16, 32),))]
+
+
+def test_output_shapes_empty_for_collective():
+    module = Calling(dist.all_reduce)
+    with tracing.record(world_size=2, model=module) as recording:
+        module(torch.randn(16, 32))
+    [launch] = [operation for operation in recording.operations if operation.collective is not None]
+    assert (launch.collective, launch.output_shapes) == (CollectiveKind.ALL_REDUCE, ())
