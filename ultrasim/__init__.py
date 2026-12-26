@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .engine import Traces
 from .experiment import Experiment
+from .frontend.compute_modeling.pricer import Pricer
 from .machine_profile import MachineProfile
 from .result import Result
 
@@ -123,4 +124,4 @@ def __getattr__(name):
     raise AttributeError(f"module 'ultrasim' has no attribute {name!r}")
 
 
-__all__ = ["Experiment", "MachineProfile", "Result", "Traces", "simulate", "trace"]
+__all__ = ["Experiment", "MachineProfile", "Pricer", "Result", "Traces", "simulate", "trace"]

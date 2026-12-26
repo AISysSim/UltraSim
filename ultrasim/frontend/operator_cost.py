@@ -15,12 +15,14 @@ from __future__ import annotations
 import collections
 import dataclasses
 import math
+import numbers
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
 from ultrasim.frontend.compute_modeling import inductor
 from ultrasim.frontend.compute_modeling.op_registry import get_op_class
+from ultrasim.frontend.compute_modeling.pricer import Pricer
 from ultrasim.frontend.compute_modeling.pricing import (
     OpCall,
     OpCallPricer,
@@ -67,6 +69,24 @@ class RecordingOpCallPricer:
         )
 
 
+class GpuPricer:
+    """The `Pricer` of the built-in GPU pricing, what `ultrasim.trace` uses when its caller passes
+    none: a `RecordingOpCallPricer` asked for one operation's op call in the eager `kernel_only`
+    mode. `label_to_ms` holds the ms it has returned at each pricing label, so one `GpuPricer`
+    serves one recording. The recording holds no compiled region, whose operations share one op
+    call."""
+
+    def __init__(self, recording_pricer: RecordingOpCallPricer) -> None:
+        self.recording_pricer = recording_pricer
+        self.label_to_ms: dict[str, float] = collections.Counter()
+
+    def price(self, operation) -> float:
+        op_call = _build_op_call(operation, None)
+        ms, _, pricing_label = self.recording_pricer.price(op_call, "kernel_only")
+        self.label_to_ms[pricing_label] += ms
+        return ms
+
+
 def build_recording_pricer(profile, gpu: str) -> RecordingOpCallPricer:
     """The pricer of a recording on the machine `profile`'s GPU type `gpu`: the GPU's profiling
     table (`MachineProfile.list_profiling_runs`), else the default calibration's at its GPU's peaks
@@ -97,15 +117,15 @@ def cost(
     framework_issue: bool = False,
 ) -> OperatorCost:
     """`operations` charged on `pricer` in `mode` (each operation's op call, a grouped GEMM's at
-    the MoE `hot_tokens`, `build_operation_op_calls`) and on the host profile `host` (`_host_ns`;
-    None: no host issue); a host row the profile lacks is estimated and recorded in
-    `host.unmeasured`. `framework_issue`: each operation also issues its framework time
+    the MoE `hot_tokens`, `build_operation_op_calls`) and on the host profile `host`
+    (`calculate_host_ns`; None: no host issue); a host row the profile lacks is estimated and
+    recorded in `host.unmeasured`. `framework_issue`: each operation also issues its framework time
     (`framework_issue_ns`), as a training micro-batch's do."""
     calls = build_operation_op_calls(operations, hot_tokens)
     device_ns, operation_kernels, label_to_ms = _device_ns(operations, calls, pricer, mode)
     host_ns = [0] * len(operations)
     if host is not None:
-        host_ns = _host_ns(operations, calls, host)
+        host_ns = calculate_host_ns(operations, calls, host)
         if framework_issue:
             host_ns = [
                 ns + extra_ns
@@ -232,6 +252,34 @@ def _device_ns(operations, calls: dict[int, OpCall], pricer, mode: str):
         durations_ns[index] = round(ms * 1e6)
         operation_kernels[index] = launched
     return durations_ns, operation_kernels, dict(label_to_ms)
+
+
+def price_operations(
+    operations, calls: Mapping[int, OpCall], pricer: Pricer
+) -> tuple[list[int], float]:
+    """The device ns of each of `operations`, one entry an operation, and the sum of the ms
+    `pricer` returned. It is asked about each operation that `calls` (`build_operation_op_calls`)
+    holds an op call of, in order; any other has 0 ns. Raises `ValueError` for a returned value
+    that is no finite real number of 0 or more."""
+    device_ns = [0] * len(operations)
+    total_ms = 0.0
+    for index in sorted(calls):
+        operation = operations[index]
+        ms = pricer.price(operation)
+        try:
+            is_time = isinstance(ms, numbers.Real) and math.isfinite(ms) and ms >= 0
+        except OverflowError:  # an integer no float holds
+            is_time = False
+        if not is_time:
+            raise ValueError(
+                f"the pricer returned {ms!r} for operation {index} ({operation.name}); an "
+                "operation's time is a finite number of milliseconds, 0 or more"
+            )
+        # a NumPy scalar of low precision would round, or overflow, in the product with 1e6
+        ms = float(ms)
+        device_ns[index] = round(ms * 1e6)
+        total_ms += ms
+    return device_ns, total_ms
 
 
 region_direction_to_mechanism = {
@@ -374,7 +422,9 @@ def spanned_operations(operations) -> set[int]:
     return spanned
 
 
-def _host_ns(operations, calls: dict[int, OpCall], profile) -> list[int]:
+def calculate_host_ns(operations, calls: dict[int, OpCall], profile) -> list[int]:
+    """The host's time to issue each of `operations`, one entry an operation, from the host profile
+    `profile` and their op calls `calls` (`build_operation_op_calls`)."""
     region_starts = region_call_starts(operations)
     spanned = spanned_operations(operations)
     charge = _HostCharge(profile)

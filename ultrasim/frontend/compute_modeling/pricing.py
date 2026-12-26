@@ -699,9 +699,9 @@ def build_pricing_report(
     (table, row) of the host profiles' `unmeasured`), plus one for memory units read from the
     default calibration or estimated (`are_memory_units_measured` false); and
     `label_to_time_fraction`, the share of the simulation's device time at each pricing label
-    (`measured`, `interpolated`, an efficiency model's label, `measured_efficiency`), from
-    the device ms it charged at each (`label_to_ms`, its results' `TaskResult.label_to_ms`
-    summed)."""
+    (`measured`, `interpolated`, an efficiency model's label, `measured_efficiency`; `custom` for
+    the times of a pricer passed to `ultrasim.trace`), from the device ms it charged at each
+    (`label_to_ms`, its results' `TaskResult.label_to_ms` summed)."""
     pricers = list({id(each): each for each in pricers}.values())
     estimated = set().union(*(each.op_call_pricer.unmeasured_points for each in pricers))
     point_count = len(estimated)

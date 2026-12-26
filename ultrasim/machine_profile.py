@@ -64,6 +64,11 @@ calibrate_hint = (
     "ultrasim calibrate --type gpu --input <this experiment> --out <dir> measures "
     "this experiment into a calibration; name it in hardware.calibrations"
 )
+caller_pricer_hint = (
+    "this simulation is uncalibrated: no calibration holds a run of its GPU. Its operation times "
+    "come from the pricer passed to ultrasim.trace; the scratch bytes of its GPU kernels are "
+    "unmeasured and count 0"
+)
 
 
 def _composed_topology(topology: dict, gpu_count: int) -> dict:

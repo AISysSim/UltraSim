@@ -57,13 +57,13 @@ def kernel_config(experiment: Experiment):
     return SimConfig.from_dict(declared, profile.path / "machine.json")
 
 
-def warn_uncalibrated(calibrated: bool) -> None:
+def warn_uncalibrated(calibrated: bool, has_caller_pricer: bool = False) -> None:
     """One `WARNING` line for a simulation whose GPU no calibration run holds: its op call times
-    are datasheet estimates."""
-    from ultrasim.machine_profile import calibrate_hint
+    are datasheet estimates, or with `has_caller_pricer` those of the pricer passed to `trace`."""
+    from ultrasim.machine_profile import calibrate_hint, caller_pricer_hint
 
     if not calibrated:
-        print(f"WARNING {calibrate_hint}", flush=True)
+        print(f"WARNING {caller_pricer_hint if has_caller_pricer else calibrate_hint}", flush=True)
 
 
 def trace(
@@ -73,20 +73,25 @@ def trace(
     rank: int = 0,
     model=None,
     device="cpu",
+    pricer=None,
 ):
     """Record a custom torch model's step as rank `rank` of `world_size` on `machine`'s first
     `world_size` GPUs, as a `with` block (`with ultrasim.trace(...) as traces:`) or a decorator on
     the step (each call returns a `Traces`); `model`, built outside on the meta device, runs on fake
     tensors on `device` (`tracing.record`). A `world_size` above the machine's GPUs is refused. A
     `machine` whose GPU no calibration run holds prints `warn_uncalibrated`'s line first. `rank` is
-    the recorded rank; `device` is the fake tensors' device. Returns the object that is the `with`
-    block or the decorator. Raises `MissingExtraError` (an `ImportError`) when the `serving` and
-    `training` extras' frameworks are both absent, and `ValueError` for a `world_size` above the
-    machine's GPUs."""
+    the recorded rank; `device` is the fake tensors' device. `pricer` (`ultrasim.Pricer`) gives each
+    operation that launches a GPU kernel its time on the device; None is the built-in GPU pricing.
+    The host time, the memory report and the network are `machine`'s under either. Returns the
+    object that is the `with` block or the decorator. Raises `MissingExtraError` (an `ImportError`)
+    when the `serving` and `training` extras' frameworks are both absent, and `ValueError` for a
+    `world_size` above the machine's GPUs; the end of the block, or the decorated step, raises
+    `ValueError` for a time of `pricer` that is no finite number of 0 or more, and
+    `NotImplementedError` for a recording with a compiled region."""
     from . import require
 
     require("serving", "training")
     from .tracing import Tracing
 
-    warn_uncalibrated(machine.is_calibrated)
-    return Tracing(machine, world_size, rank, model, device)
+    warn_uncalibrated(machine.is_calibrated, has_caller_pricer=pricer is not None)
+    return Tracing(machine, world_size, rank, model, device, pricer=pricer)
