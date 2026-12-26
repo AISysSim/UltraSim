@@ -64,7 +64,7 @@ calibrate_hint = (
     "ultrasim calibrate --type gpu --input <this experiment> --out <dir> measures "
     "this experiment into a calibration; name it in hardware.calibrations"
 )
-caller_pricer_hint = (
+CALLER_PRICER_HINT = (
     "this simulation is uncalibrated: no calibration holds a run of its GPU. Its operation times "
     "come from the pricer passed to ultrasim.trace; the scratch bytes of its GPU kernels are "
     "unmeasured and count 0"
