@@ -687,24 +687,23 @@ ACCELERATOR_FIELDS = ("peak_tflops_mm", "peak_memory_bandwidth_GBps", "multiproc
 
 def build_pricing_report(
     is_calibrated: bool,
-    pricers,
+    unmeasured_points,
     hosts,
     label_to_ms: Mapping[str, float],
     are_memory_units_measured: bool,
 ) -> dict:
     """The metrics of how a simulation's times were priced: `calibrated`, `is_calibrated` (whether
     a calibration run holds the GPU, `MachineProfile.is_calibrated`); `unmeasured_points`, the op
-    calls an efficiency model priced (each distinct (op directory, key, mode) of the `pricers`'
-    `OpCallPricer.unmeasured_points`) and the host rows no calibration measured (each distinct
-    (table, row) of the host profiles' `unmeasured`), plus one for memory units read from the
-    default calibration or estimated (`are_memory_units_measured` false); and
+    calls an efficiency model priced (each distinct (op directory, key, mode) of the sets
+    `unmeasured_points`, one a pricer, `OpCallPricer.unmeasured_points`) and the host rows no
+    calibration measured (each distinct (table, row) of the host profiles' `unmeasured`), plus one
+    for memory units read from the default calibration or estimated (`are_memory_units_measured`
+    false); and
     `label_to_time_fraction`, the share of the simulation's device time at each pricing label
     (`measured`, `interpolated`, an efficiency model's label, `measured_efficiency`; `custom` for
-    the times of a pricer passed to `ultrasim.trace`), from the device ms it charged at each
+    the times of a caller's pricer, `ultrasim.Pricer`), from the device ms it charged at each
     (`label_to_ms`, its results' `TaskResult.label_to_ms` summed)."""
-    pricers = list({id(each): each for each in pricers}.values())
-    estimated = set().union(*(each.op_call_pricer.unmeasured_points for each in pricers))
-    point_count = len(estimated)
+    point_count = len(set().union(*unmeasured_points))
     point_count += len({(each.profile, row) for each in hosts for row in each.unmeasured})
     point_count += 0 if are_memory_units_measured else 1
     total_ms = sum(label_to_ms.values())

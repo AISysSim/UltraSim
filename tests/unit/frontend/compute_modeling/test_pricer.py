@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 UltraSim Team
 # SPDX-License-Identifier: Apache-2.0
 
-"""`ultrasim.Pricer`: a pricer passed to `ultrasim.trace` gives each priced operation its time on
-the device and changes nothing else, and with none passed the built-in GPU pricing gives it."""
+"""`ultrasim.Pricer`: the pricer a machine profile holds for a device gives each operation of an
+`ultrasim.trace` its time on the device, its host time and its scratch bytes and changes nothing
+else, and a device with none is priced by the built-in GPU pricing."""
 
 import math
 
@@ -11,13 +12,21 @@ import torch
 import torch.distributed as dist
 
 import ultrasim
-from tests.builders import fake_calibration, h20_accelerator, machine_profile_dir
+from tests.builders import (
+    fake_calibration,
+    h20_accelerator,
+    host_tables,
+    machine_profile_dir,
+    toy_layer_model,
+)
 from tests.common import op_graph_records, rank_operations
 from tests.fakes import fake_data_dir, fake_modules
 from ultrasim.frontend import tracing
+from ultrasim.frontend.host_cost import HostProfile
 from ultrasim.frontend.operator_cost import (
     GpuPricer,
     build_operation_op_calls,
+    calculate_host_ns,
     cost,
     price_operations,
 )
@@ -40,15 +49,33 @@ class LabelledOpCalls:
 
 
 class CallablePricer:
-    """A pricer that returns `calculate_ms` of each operation and keeps the operations."""
+    """A pricer that returns `calculate_ms`, `calculate_host_ns` and `calculate_scratch_bytes` of
+    each operation and keeps the operations each method is asked about."""
 
-    def __init__(self, calculate_ms):
+    def __init__(
+        self,
+        calculate_ms=lambda operation: 1.0,
+        calculate_host_ns=lambda operation: 0,
+        calculate_scratch_bytes=lambda operation: 0,
+    ):
         self.calculate_ms = calculate_ms
+        self.calculate_host_ns = calculate_host_ns
+        self.calculate_scratch_bytes = calculate_scratch_bytes
         self.operations = []
+        self.host_operations = []
+        self.scratch_operations = []
 
     def price(self, operation):
         self.operations.append(operation)
         return self.calculate_ms(operation)
+
+    def price_host(self, operation):
+        self.host_operations.append(operation)
+        return self.calculate_host_ns(operation)
+
+    def find_scratch_bytes(self, operation):
+        self.scratch_operations.append(operation)
+        return self.calculate_scratch_bytes(operation)
 
 
 class ReducedLinear(torch.nn.Module):
@@ -91,10 +118,18 @@ def uncalibrated_machine(machine, tmp_path):
     return MachineProfile.from_path(directory)
 
 
+def with_pricer(machine, pricer):
+    """`machine` read again with `pricer` for its one GPU model."""
+    (gpu_model,) = machine.declared["machine"]["accelerators"]
+    return MachineProfile.from_path(machine.path, pricers={gpu_model: pricer})
+
+
 def trace_reduced_linear(machine, pricer=None):
+    if pricer is not None:
+        machine = with_pricer(machine, pricer)
     with torch.device("meta"):
         model = ReducedLinear()
-    with ultrasim.trace(machine=machine, world_size=2, model=model, pricer=pricer) as traces:
+    with ultrasim.trace(machine=machine, world_size=2, model=model) as traces:
         model(torch.randn(16, 64))
     return traces
 
@@ -118,22 +153,37 @@ def read_host_ns(traces) -> dict[str, int]:
     return {name: ns for name, ns in name_to_ns.items() if name.endswith(HOST_SUFFIX)}
 
 
-def test_gpu_pricer_matches_cost():
+def test_gpu_pricer_matches_cost(tmp_path):
     matrix = TensorMetadata((64, 64), torch.bfloat16, None, (64, 1))
     operations = [
         Operation("mm.default", arguments=((matrix, matrix), {})),
-        Operation("clone.default", arguments=((matrix,), {}), features=(("contiguous", 1),)),
+        Operation(
+            "clone.default",
+            arguments=((matrix,), {}),
+            features=(("contiguous", 1), ("strided", 0)),
+        ),
         Operation("silu.default", arguments=((matrix,), {})),
         Operation("mm.default", arguments=((matrix, matrix), {})),
+        Operation("item_sync", host_sync=True),
     ]
-    gpu_pricer = GpuPricer(LabelledOpCalls())
+    # rows that a pass through milliseconds would not keep apart from their rounding
+    rows = [
+        ("launch", "megatron", "aten.mm call", 1_000.4),
+        ("launch", "megatron", "aten.clone call", 2_000.5),
+        ("launch", "megatron", "elementwise call", 3_001.5),
+    ]
+    tables = host_tables(tmp_path, rows, cuda_rows=[("sync", "item", "call", 7_000.6, "measured")])
+    host = HostProfile(*tables)
+    gpu_pricer = GpuPricer(LabelledOpCalls(), host)
+    calls = build_operation_op_calls(operations)
 
-    device_ns, total_ms = price_operations(
-        operations, build_operation_op_calls(operations), gpu_pricer
-    )
-    charged = cost(operations, LabelledOpCalls(), None, "kernel_only")
+    device_ns, total_ms = price_operations(operations, calls, gpu_pricer)
+    host_ns = calculate_host_ns(operations, calls, host, gpu_pricer.price_host)
+    charged = cost(operations, LabelledOpCalls(), host, "kernel_only")
 
-    assert device_ns == list(charged.device_ns) == [250_000, 0, 3, 250_000]
+    assert device_ns == list(charged.device_ns) == [250_000, 0, 3, 250_000, 0]
+    # a half rounds to the even ns
+    assert host_ns == list(charged.host_ns) == [1_000, 2_000, 3_002, 1_000, 7_001]
     assert gpu_pricer.label_to_ms == charged.label_to_ms
     assert charged.label_to_ms == {"measured": 0.5, "fallback_efficiency": 0.0000026}
     assert total_ms == pytest.approx(0.5000026, rel=1e-12)
@@ -201,25 +251,140 @@ def test_pricer_receives_documented_fields(machine):
     assert product.module == "ReducedLinear.linear"
 
 
-def test_pricer_keeps_host_and_memory(machine):
-    priced = trace_reduced_linear(machine, CallablePricer(lambda operation: 2.5))
+def test_pricer_sets_host_time(machine):
+    pricer = CallablePricer(calculate_host_ns=lambda operation: 700.5)
     default = trace_reduced_linear(machine)
 
-    host_ns = read_host_ns(priced)
-    assert host_ns == read_host_ns(default)
-    # the one launch row of the fake calibration, and its all-reduce row
-    assert host_ns == {
-        "0_randn.default:host": 1_000,
-        "1_addmm.default:host": 1_000,
-        "2_max.dim:host": 1_000,
-        "3_clone.default:host": 1_000,
+    priced = trace_reduced_linear(machine, pricer)
+
+    # a contiguous copy launches no kernel, and the host issues it all the same
+    assert [operation.name for operation in pricer.host_operations] == [
+        "randn.default",
+        "addmm.default",
+        "max.dim",
+        "clone.default",
+    ]
+    assert read_host_ns(priced) == {
+        "0_randn.default:host": 700,
+        "1_addmm.default:host": 700,
+        "2_max.dim:host": 700,
+        "3_clone.default:host": 700,
+        # the all-reduce row of the fake calibration
         "4_allreduce_:host": 5_000,
     }
+    # its one launch row
+    assert set(read_host_ns(default).values()) == {1_000, 5_000}
+
+
+def test_zero_host_time_keeps_framework_rows(machine):
+    with torch.device("meta"):
+        model = torch.nn.Linear(64, 32)
+    pricer = CallablePricer(calculate_host_ns=lambda operation: 0)
+
+    with ultrasim.trace(machine=with_pricer(machine, pricer), world_size=1, model=model) as traces:
+        model(torch.randn(16, 64)).sum().backward()
+
+    first_backward = next(
+        index for index, operation in enumerate(pricer.host_operations) if operation.backward
+    )
+    ((name, ns),) = read_host_ns(traces).items()
+    # the start of autograd, whose missing row reads the one launch row, on the first backward
+    # operation alone
+    assert name.split("_", 1)[1] == f"{pricer.host_operations[first_backward].name}{HOST_SUFFIX}"
+    assert ns == 1_000
+
+
+def test_framework_calls_take_no_pricer_time(tmp_path):
+    matrix = TensorMetadata((64, 64), torch.bfloat16, None, (64, 1))
+    framework_call = {"host_call": "microbatch_preparation_call", "host_engine": "megatron"}
+    operations = [
+        Operation("mm.default", arguments=((matrix, matrix), {}), **framework_call),
+        Operation("mm.default", arguments=((matrix, matrix), {})),
+    ]
+    rows = [("prepare_inputs", "megatron", "micro-batch", 600)]
+    host = HostProfile(*host_tables(tmp_path, rows))
+    pricer = CallablePricer(calculate_host_ns=lambda operation: 30)
+
+    host_ns = calculate_host_ns(
+        operations, build_operation_op_calls(operations), host, pricer.price_host
+    )
+
+    assert host_ns == [600, 30]
+    assert pricer.host_operations == operations[1:]
+
+
+def test_pricer_sets_host_sync_time(machine):
+    pricer = CallablePricer(calculate_host_ns=lambda operation: 40 if operation.host_sync else 0)
+
+    with ultrasim.trace(machine=with_pricer(machine, pricer), world_size=1) as traces:
+        torch.randn(16, 64)
+        torch.cuda.synchronize()
+
+    assert [operation.name for operation in pricer.host_operations] == [
+        "randn.default",
+        "device_synchronize",
+    ]
+    assert [operation.name for operation in pricer.operations] == ["randn.default"]
+    assert [ns for ns in read_compute_ns(traces).values() if ns] == [1_000_000, 40]
+
+
+def test_pricer_sets_scratch_bytes(machine):
+    without_scratch = trace_reduced_linear(machine, CallablePricer())
+    pricer = CallablePricer(calculate_scratch_bytes=lambda operation: 1_024)
+
+    with_scratch = trace_reduced_linear(machine, pricer)
+
+    assert pricer.scratch_operations == pricer.operations
+    assert (
+        with_scratch.memory["peak_memory_bytes"]
+        == without_scratch.memory["peak_memory_bytes"] + 1_024
+    )
+    assert with_scratch.memory["holder_to_peak_bytes"]["kernel_scratch"] == 1_024
+    assert "kernel_scratch" not in without_scratch.memory["holder_to_peak_bytes"]
+
+
+def test_pricer_keeps_machine_values(machine):
+    priced = trace_reduced_linear(machine, CallablePricer())
+    default = trace_reduced_linear(machine)
+
+    # the fake calibration measures no scratch, which counts 0
     assert priced.memory == default.memory
     assert priced.memory_section == default.memory_section
-    assert priced.pricing["calibrated"] == default.pricing["calibrated"]
-    assert default.pricing["unmeasured_points"] - priced.pricing["unmeasured_points"] == 3
+    assert priced.pricing["calibrated"] is default.pricing["calibrated"] is True
     assert default.pricing["label_to_time_fraction"] == {"fallback_efficiency": 1.0}
+    # no calibration is listed, so what is still read from the machine is unmeasured: the row of the
+    # all-reduce, the bytes of a math library's workspaces and the memory units
+    assert priced.pricing["unmeasured_points"] == 3
+    # and the times and the scratch bytes of three op calls and the launch rows of four
+    assert default.pricing["unmeasured_points"] == 3 + 3 + 3 + 4
+
+
+def test_recordings_share_no_built_in_pricer(machine):
+    def trace_toy_layer(profile):
+        with torch.device("meta"):
+            model = toy_layer_model(64, has_all_reduce=True)
+        with ultrasim.trace(machine=profile, world_size=2, model=model) as traces:
+            model(torch.randn(32, 64))
+        return traces.pricing
+
+    alone = trace_toy_layer(MachineProfile.from_path(machine.path))
+    trace_reduced_linear(machine)
+
+    assert trace_toy_layer(machine) == alone
+
+
+def test_machine_rejects_incomplete_pricer(machine):
+    class DeviceTimePricer:
+        def price(self, operation):
+            return 1.0
+
+    with pytest.raises(TypeError, match="'H20'.*no method price_host, find_scratch_bytes:"):
+        with_pricer(machine, DeviceTimePricer())
+
+
+def test_machine_rejects_unknown_pricer_name(machine):
+    with pytest.raises(ValueError, match=r"pricers names \['H100'\].*holds \['H20'\]"):
+        MachineProfile.from_path(machine.path, pricers={"H100": CallablePricer()})
 
 
 def test_pricer_returns_zero(machine):
@@ -227,6 +392,21 @@ def test_pricer_returns_zero(machine):
 
     assert set(read_device_ns(traces).values()) == {0}
     assert traces.pricing["label_to_time_fraction"] == {}
+
+
+def read_trace_refusal(machine, pricer) -> str:
+    """The message a trace of `ReducedLinear` under `pricer` is refused with; it leaves no
+    workload."""
+    with torch.device("meta"):
+        model = ReducedLinear()
+    with pytest.raises(ValueError) as refusal:
+        with ultrasim.trace(
+            machine=with_pricer(machine, pricer), world_size=2, model=model
+        ) as traces:
+            model(torch.randn(16, 64))
+    assert traces.raised
+    assert traces.workload is None
+    return str(refusal.value)
 
 
 @pytest.mark.parametrize(
@@ -258,51 +438,67 @@ def test_pricer_returns_zero(machine):
 )
 def test_trace_rejects_wrong_time(machine, returned, text):
     pricer = CallablePricer(lambda operation: returned if operation.name == "max.dim" else 1.0)
-    with torch.device("meta"):
-        model = ReducedLinear()
 
-    with pytest.raises(ValueError) as refusal:
-        with ultrasim.trace(machine=machine, world_size=2, model=model, pricer=pricer) as traces:
-            model(torch.randn(16, 64))
+    message = read_trace_refusal(machine, pricer)
 
-    assert f"returned {text} for operation 2 (max.dim)" in str(refusal.value)
-    assert traces.raised
-    assert traces.workload is None
+    assert f"returned {text} for operation 2 (max.dim)" in message
+
+
+@pytest.mark.parametrize("returned", [-1, math.nan, math.inf, "1", None, 2**64])
+def test_trace_rejects_wrong_host_time(machine, returned):
+    pricer = CallablePricer(
+        calculate_host_ns=lambda operation: returned if operation.name == "max.dim" else 0
+    )
+
+    message = read_trace_refusal(machine, pricer)
+
+    assert f"returned {returned!r} for the host time of operation 2 (max.dim)" in message
+
+
+@pytest.mark.parametrize("returned", [-1, 1.5, math.nan, "1", None])
+def test_trace_rejects_wrong_scratch_bytes(machine, returned):
+    pricer = CallablePricer(
+        calculate_scratch_bytes=lambda operation: returned if operation.name == "max.dim" else 0
+    )
+
+    message = read_trace_refusal(machine, pricer)
+
+    assert f"returned {returned!r} for the scratch bytes of operation 2 (max.dim)" in message
 
 
 def test_trace_warns_by_time_source(machine, uncalibrated_machine, capsys):
-    pricer = CallablePricer(lambda operation: 1.0)
+    priced_machine = with_pricer(uncalibrated_machine, CallablePricer())
 
     ultrasim.trace(machine=uncalibrated_machine, world_size=1)
     default_warning = capsys.readouterr().out
-    ultrasim.trace(machine=uncalibrated_machine, world_size=1, pricer=pricer)
+    ultrasim.trace(machine=priced_machine, world_size=1)
     pricer_warning = capsys.readouterr().out
 
     assert default_warning.startswith("WARNING this simulation is uncalibrated: ")
     assert "every op call time is a datasheet estimate" in default_warning
     assert pricer_warning == (
         "WARNING this simulation is uncalibrated: no calibration holds a run of its GPU. Its "
-        "operation times come from the pricer passed to ultrasim.trace; the scratch bytes of its "
-        "GPU kernels are unmeasured and count 0\n"
+        "operation times, the host's time to issue each operation and to wait for the device, and "
+        "its scratch bytes come from the pricer given in pricers of MachineProfile.from_path\n"
     )
 
 
 def test_trace_calibrated_prints_nothing(machine, capsys):
     ultrasim.trace(machine=machine, world_size=1)
-    ultrasim.trace(machine=machine, world_size=1, pricer=CallablePricer(lambda operation: 1.0))
+    ultrasim.trace(machine=with_pricer(machine, CallablePricer()), world_size=1)
 
     assert capsys.readouterr().out == ""
 
 
 @pytest.mark.parametrize("has_pricer", [True, False])
 def test_trace_rejects_compiled_region(machine, has_pricer):
-    pricer = CallablePricer(lambda operation: 1.0)
+    pricer = CallablePricer()
+    if has_pricer:
+        machine = with_pricer(machine, pricer)
     model = ScaledRows()
 
     with pytest.raises(NotImplementedError) as refusal:
-        with ultrasim.trace(
-            machine=machine, world_size=1, model=model, pricer=pricer if has_pricer else None
-        ):
+        with ultrasim.trace(machine=machine, world_size=1, model=model):
             with tracing.compiled_regions((f"{__name__}.scale_rows",)):
                 model(torch.randn(16, 64))
 

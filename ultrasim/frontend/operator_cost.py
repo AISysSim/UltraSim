@@ -14,10 +14,11 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import functools
 import math
 import numbers
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from ultrasim.frontend.compute_modeling import inductor
@@ -68,23 +69,42 @@ class RecordingOpCallPricer:
             mode,
         )
 
+    def find_scratch_bytes(self, op_call: OpCall) -> int:
+        """The bytes `op_call` allocates inside itself (`OpCallPricer.find_scratch_bytes`)."""
+        return self.op_call_pricer.find_scratch_bytes(
+            op_call.op_directory, format_op_call_key(op_call.key), op_call.tokens, 0
+        )
+
 
 class GpuPricer:
-    """The `Pricer` of the built-in GPU pricing, what `ultrasim.trace` uses when its caller passes
-    none: a `RecordingOpCallPricer` asked for one operation's op call in the eager `kernel_only`
-    mode. `label_to_ms` holds the ms it has returned at each pricing label, so one `GpuPricer`
-    serves one recording. The recording holds no compiled region, whose operations share one op
-    call."""
+    """The `Pricer` of the built-in GPU pricing, what a device with no pricer of the caller's has
+    (`MachineProfile.build_pricer`): a `RecordingOpCallPricer` asked for one operation's op call in
+    the eager `kernel_only` mode, and the launch and sync rows of `host_profile`. `label_to_ms`
+    holds the ms it has returned at each pricing label, so one `GpuPricer` serves one recording. The
+    recording holds no compiled region, whose operations share one op call."""
 
-    def __init__(self, recording_pricer: RecordingOpCallPricer) -> None:
+    def __init__(self, recording_pricer: RecordingOpCallPricer, host_profile) -> None:
         self.recording_pricer = recording_pricer
+        self.host_profile = host_profile
         self.label_to_ms: dict[str, float] = collections.Counter()
+
+    @property
+    def unmeasured_points(self) -> set[tuple[str, str, str]]:
+        """The points it priced or sized with no measurement (`OpCallPricer.unmeasured_points`)."""
+        return self.recording_pricer.op_call_pricer.unmeasured_points
 
     def price(self, operation) -> float:
         op_call = _build_op_call(operation, None)
         ms, _, pricing_label = self.recording_pricer.price(op_call, "kernel_only")
         self.label_to_ms[pricing_label] += ms
         return ms
+
+    def price_host(self, operation) -> float:
+        return calculate_issue_ns(self.host_profile, operation)
+
+    def find_scratch_bytes(self, operation) -> int:
+        op_call = _build_op_call(operation, None)
+        return self.recording_pricer.find_scratch_bytes(op_call)
 
 
 def build_recording_pricer(profile, gpu_model: str) -> RecordingOpCallPricer:
@@ -126,7 +146,9 @@ def cost(
     device_ns, operation_kernels, label_to_ms = _device_ns(operations, calls, pricer, mode)
     host_ns = [0] * len(operations)
     if host is not None:
-        host_ns = calculate_host_ns(operations, calls, host)
+        host_ns = calculate_host_ns(
+            operations, calls, host, functools.partial(calculate_issue_ns, host)
+        )
         if framework_issue:
             host_ns = [
                 ns + extra_ns
@@ -267,12 +289,7 @@ def price_operations(
     for index in sorted(calls):
         operation = operations[index]
         ms = pricer.price(operation)
-        try:
-            # the `OpGraph` holds a duration as a uint64 of ns
-            is_time = isinstance(ms, numbers.Real) and 0 <= float(ms) * 1e6 < 2**64
-        except OverflowError:  # an integer no float holds
-            is_time = False
-        if not is_time:
+        if not _is_time(ms, 1e6):
             raise ValueError(
                 f"the pricer returned {ms!r} for operation {index} ({operation.name}); an "
                 "operation's time is a finite number of milliseconds, 0 or more and under 2**64 ns"
@@ -282,6 +299,15 @@ def price_operations(
         device_ns[index] = round(ms * 1e6)
         total_ms += ms
     return device_ns, total_ms
+
+
+def _is_time(value, ns_per_unit: float) -> bool:
+    """Whether `value` is a real number of 0 or more whose ns the `OpGraph`, which holds a duration
+    as a uint64, can hold."""
+    try:
+        return isinstance(value, numbers.Real) and 0 <= float(value) * ns_per_unit < 2**64
+    except OverflowError:  # an integer no float holds
+        return False
 
 
 region_direction_to_mechanism = {
@@ -424,9 +450,17 @@ def spanned_operations(operations) -> set[int]:
     return spanned
 
 
-def calculate_host_ns(operations, calls: dict[int, OpCall], profile) -> list[int]:
-    """The host's time to issue each of `operations`, one entry an operation, from the host profile
-    `profile` and their op calls `calls` (`build_operation_op_calls`)."""
+def calculate_host_ns(
+    operations, calls: dict[int, OpCall], profile, price_host: Callable[[object], float]
+) -> list[int]:
+    """The host's time to issue each of `operations`, one entry an operation, given their op calls
+    `calls` (`build_operation_op_calls`). `price_host` gives the ns to issue one operation or to
+    wait at a host sync (`calculate_issue_ns`, `Pricer.price_host`). It is asked about each host
+    sync, each contiguous copy and each operation of `calls`, a compiled region's call at its first
+    operation, less those a framework's host call or a span covers (`_host_call_ns`,
+    `spanned_operations`). The host profile `profile` gives the rest: the start of autograd, the
+    framework's calls and a collective's enqueue. Raises `ValueError` for a returned value that is
+    no finite real number of 0 or more, or is 2**64 or more."""
     region_starts = region_call_starts(operations)
     spanned = spanned_operations(operations)
     charge = _HostCharge(profile)
@@ -445,15 +479,37 @@ def calculate_host_ns(operations, calls: dict[int, OpCall], profile) -> list[int
         if host_ns is not None:
             issue_ns[index] += round(host_ns)
             continue
-        is_backward_node = operation.backward and not operation.recomputed
-        if operation.fused:
-            if index in region_starts:
-                issue_ns[index] += round(_fused_region_ns(charge, operation, is_backward_node))
-            continue
-        if index in calls or dict(operation.features).get("contiguous"):
+        if operation.host_sync:
+            is_priced = True
+        elif operation.fused:
+            is_priced = index in region_starts
+        else:
             # a contiguous copy launches no kernel, yet its host call is a copy's
-            issue_ns[index] += round(_compute_ns(charge, operation, is_backward_node))
+            is_priced = index in calls or bool(dict(operation.features).get("contiguous"))
+        if is_priced:
+            priced_ns = price_host(operation)
+            if not _is_time(priced_ns, 1):
+                raise ValueError(
+                    f"the pricer returned {priced_ns!r} for the host time of operation {index} "
+                    f"({operation.name}); a host time is a finite number of nanoseconds, 0 or more "
+                    "and under 2**64"
+                )
+            issue_ns[index] += round(float(priced_ns))
     return issue_ns
+
+
+def calculate_issue_ns(profile, operation) -> float:
+    """The host's ns to issue `operation`, or to wait for the device at a host sync, from the host
+    profile `profile`: a host sync's CUDA term, a compiled region's row (`_fused_region_ns`) or a
+    launch row (`_compute_ns`)."""
+    charge = _HostCharge(profile)
+    if operation.host_sync:
+        variant = sync_name_to_variant.get(operation.name, operation.name)
+        return charge.cuda_unit("sync", variant)
+    is_backward_node = operation.backward and not operation.recomputed
+    if operation.fused:
+        return _fused_region_ns(charge, operation, is_backward_node)
+    return _compute_ns(charge, operation, is_backward_node)
 
 
 def _framework_call_ns(charge: _HostCharge, engine: str, call: str) -> float:
@@ -478,8 +534,9 @@ def _is_cast(operation) -> bool:
 
 
 def _host_call_ns(charge: _HostCharge, operation) -> float | None:
-    """A host operation's charge — a host call's member, a host sync, a host loop's cast, a
-    `FusedAdam.step`, a collective's enqueue —, 0 when it is free; None when it is not one.
+    """A host operation's charge — a host call's member, a host loop's cast, a `FusedAdam.step`, a
+    collective's enqueue —, 0 when it is free; None when it is not one, or is a host sync that no
+    host call covers.
     `FusedAdam.step` is one call's row at its first operation and a tensor's row for each tensor
     its `multi_tensor_adam` launches step (`_get_issue_row`): the step loops over its parameters on
     the host."""
@@ -490,8 +547,7 @@ def _host_call_ns(charge: _HostCharge, operation) -> float | None:
     ):
         return 0
     if operation.host_sync:
-        variant = sync_name_to_variant.get(operation.name, operation.name)
-        return charge.cuda_unit("sync", variant)
+        return None
     if operation.host_call in host_loops:
         if does_launch_gpu_kernel(operation) and _is_cast(operation):
             return charge.category("megatron", operation.host_call)

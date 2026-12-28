@@ -1,30 +1,46 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 UltraSim Team
 # SPDX-License-Identifier: Apache-2.0
 
-"""`Pricer`, what gives each operation of an `ultrasim.trace` its time on the device. The default is
-the built-in GPU pricing (`ultrasim.frontend.operator_cost.GpuPricer`)."""
+"""`Pricer`, what gives each operation of an `ultrasim.trace` its time on one device, the host's
+time to issue it or to wait for the device, and its scratch bytes. The default is the built-in GPU
+pricing (`ultrasim.frontend.operator_cost.GpuPricer`)."""
 
 from __future__ import annotations
 
 from typing import Protocol
 
+PRICER_METHOD_NAMES = ("price", "price_host", "find_scratch_bytes")
+
 
 class Pricer(Protocol):
-    """Gives a recorded operation its time on the device, and nothing else: the host time, the
-    memory report and the network come from the `machine` of the trace. A class with this method is
-    a `Pricer`; it inherits from nothing.
+    """Prices the recorded operations of one device, an entry of `machine.accelerators`. A caller
+    gives one to `MachineProfile.from_path` in `pricers`. A class with these three methods is a
+    `Pricer`; it inherits from nothing.
 
-    After the traced block ends, `price` is called once for each priced operation, in the order of
-    the recording. Which operations are priced is the GPU pricing's rule: one that launches no GPU
-    kernel is not. So a contiguous copy, a collective, a wait and a host sync are never asked about
-    and take 0 ns on the device, also on a device where a copy takes time; so does a view.
+    - `price`, in ms: asked about each operation that launches a GPU kernel. The machine adds
+      nothing to it.
+    - `price_host`, in ns: asked about each operation `price` is asked about, each host sync and
+      each contiguous copy. The machine still adds the framework's call rows, the start of autograd
+      and a collective's enqueue.
+    - `find_scratch_bytes`, in bytes: asked about each operation `price` is asked about. The machine
+      still adds the recorded tensors and the process's memory beyond its tensors.
+
+    After the traced block ends, each method is called once for each operation it is asked about, in
+    the order of the recording. Which operations launch a GPU kernel is the GPU pricing's rule: a
+    view, a contiguous copy, a collective, a wait and a host sync launch none and take 0 ns on the
+    device, also on a device where a copy takes time.
+
+    Where one host call launches several operations (an op's `host_span_end`), `price_host` is
+    asked about the first alone, which stands for the call.
+
+    An exception a method raises is passed on, and a value it may not return is refused with a
+    `ValueError`.
     """
 
     def price(self, operation) -> float:
         """The time of `operation` on the device in milliseconds: a finite real number, 0 or more,
-        for every operation asked about; 0 is valid for one the pricer does not model. Any other
-        value, and a time of 2**64 ns or more, is refused with a `ValueError`, and an exception
-        raised here is passed on.
+        under 2**64 ns, for every operation asked about; 0 is valid for one the pricer does not
+        model.
 
         `operation` is the recorded `ultrasim.frontend.tracing.Operation`, which a pricer reads and
         does not change. It may rely on these fields and no others:
@@ -48,5 +64,29 @@ class Pricer(Protocol):
           does not mean no work.
         - `bytes`: the bytes the call moves.
         - `backward`: whether the call runs in the backward pass.
+        - `host_sync`: whether the operation is a point at which the host waits for the device.
+          Only `price_host` is asked about one. Its `name` says which: `item_sync`,
+          `copy_to_host_sync`, `copy_to_device_sync`, `device_synchronize`, `stream_synchronize` or
+          `event_synchronize`. It has no arguments, no output shapes, no FLOPs and no bytes.
         - `module`: the name of the module that made the call.
         """
+
+    def price_host(self, operation) -> float:
+        """The host's time in nanoseconds to issue `operation`, or at a host sync to wait for the
+        device beyond the device's own work: a finite real number, 0 or more, under 2**64.
+        `operation` is as `price` gets it."""
+
+    def find_scratch_bytes(self, operation) -> int:
+        """The bytes `operation` holds on the device while it runs, beyond its tensors: an integer,
+        0 or more. `operation` is as `price` gets it."""
+
+
+def check_pricer(gpu_model: str, pricer) -> None:
+    """Raises `TypeError` for a `pricer` of the device `gpu_model` that lacks a method of
+    `Pricer`."""
+    missing = [name for name in PRICER_METHOD_NAMES if not callable(getattr(pricer, name, None))]
+    if missing:
+        raise TypeError(
+            f"the pricer of {gpu_model!r} in pricers, a {type(pricer).__name__}, has no method "
+            f"{', '.join(missing)}: ultrasim.Pricer has {', '.join(PRICER_METHOD_NAMES)}"
+        )

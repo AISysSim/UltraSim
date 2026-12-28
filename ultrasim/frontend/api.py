@@ -62,7 +62,8 @@ def kernel_config(experiment: Experiment):
 
 def warn_uncalibrated(calibrated: bool, has_caller_pricer: bool = False) -> None:
     """One `WARNING` line for a simulation whose GPU no calibration run holds: its op call times
-    are datasheet estimates, or with `has_caller_pricer` those of the pricer passed to `trace`."""
+    are datasheet estimates, or with `has_caller_pricer` those of the pricer the machine profile
+    was given for it."""
     from ultrasim.machine_profile import CALLER_PRICER_HINT, calibrate_hint
 
     if not calibrated:
@@ -76,7 +77,6 @@ def trace(
     rank: int = 0,
     model=None,
     device="cpu",
-    pricer=None,
 ):
     """Record a custom torch model's step as rank `rank` of `world_size` on `machine`'s first
     `world_size` GPUs, as a `with` block (`with ultrasim.trace(...) as traces:`) or a decorator on
@@ -85,24 +85,22 @@ def trace(
     recorded, in a module or not: the block is the step that is simulated. A `world_size` above the
     machine's GPUs is refused, and so are GPUs of several GPU models. A `machine` whose GPU no
     calibration run holds prints `warn_uncalibrated`'s line first. `rank` is the recorded rank;
-    `device` is the fake tensors' device. `pricer` (`ultrasim.Pricer`) gives each
-    operation that launches a GPU kernel its time on the device; None is the built-in GPU pricing.
-    The host time, the memory report and the network are `machine`'s under either. Returns the
-    object that is the `with` block or the decorator. Raises `MissingExtraError` (an `ImportError`)
-    when the `serving` and `training` extras' frameworks are both absent, and `ValueError` for a
-    `world_size` above the machine's GPUs or GPUs of several GPU models; the end of the block, or
-    the decorated step, raises
-    `ValueError` for a time of `pricer` that is no finite number of 0 or more, and
-    `NotImplementedError` for a recording with a compiled region."""
+    `device` is the fake tensors' device. The pricer of the GPUs' GPU model
+    (`MachineProfile.build_pricer`) gives each operation its time on the device, its host time and
+    its scratch bytes. Returns the object that is the `with` block or the decorator. Raises
+    `MissingExtraError` (an `ImportError`) when the `serving` and `training` extras' frameworks are
+    both absent, and `ValueError` for a `world_size` above the machine's GPUs or GPUs of several GPU
+    models; the end of the block, or the decorated step, raises `ValueError` for a value that a
+    caller's pricer may not return (`ultrasim.Pricer`), and `NotImplementedError` for a recording
+    with a compiled region."""
     from . import require
 
     require("serving", "training")
     from .tracing import Tracing
 
-    tracing = Tracing(
-        machine, world_size, rank, model, device, pricer=pricer, is_block_code_recorded=True
-    )
+    tracing = Tracing(machine, world_size, rank, model, device, is_block_code_recorded=True)
     warn_uncalibrated(
-        machine.is_calibrated(tracing.gpu_model), has_caller_pricer=pricer is not None
+        machine.is_calibrated(tracing.gpu_model),
+        has_caller_pricer=tracing.gpu_model in machine.pricers,
     )
     return tracing

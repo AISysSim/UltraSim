@@ -259,7 +259,11 @@ def write_outputs(
     metrics.update(
         build_pricing_report(
             is_calibrated,
-            [result.pricer for result in results.values() if result.pricer is not None],
+            [
+                result.pricer.op_call_pricer.unmeasured_points
+                for result in results.values()
+                if result.pricer is not None
+            ],
             [result.host_profile for result in results.values() if result.host_profile is not None],
             label_to_ms,
             are_memory_units_measured,
