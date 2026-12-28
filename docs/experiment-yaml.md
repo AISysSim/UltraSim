@@ -102,8 +102,8 @@ required:
 
 A training experiment and an [`ultrasim.trace`](python.md) can use GPUs of several GPU models. Each rank then has the
 times of the GPU model of its `gpu` node, and [`devices`](output.md#gpu-models) reports each GPU model. The framework
-chooses its operations for the GPU model of rank 0, and all ranks run them. The GPUs of a serving experiment must be of
-one GPU model. The machine can have others.
+chooses its operations for the GPU model of rank 0, and all ranks run them. The machine of a serving experiment must hold
+one GPU model, because a serving simulation runs its programs on every GPU of the machine.
 
 ### `hardware` of a chakra_et experiment
 

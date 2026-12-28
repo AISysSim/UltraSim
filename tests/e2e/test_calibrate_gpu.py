@@ -303,9 +303,8 @@ def test_calibrate_rank_measures_own_gpu_model(tmp_path):
     declared["hardware"]["calibrations"] = [str(out)]
     calibrated = Experiment.from_dict(declared)
     metrics = ultrasim.simulate(calibrated, out=tmp_path / "out").metrics
-    assert set(metrics["devices"]["OTHER"]["label_to_time_fraction"]) <= {
-        "measured",
-        "interpolated",
-    }
+    labels = set(metrics["devices"]["OTHER"]["label_to_time_fraction"])
+    assert labels
+    assert labels <= {"measured", "interpolated"}
     # the default calibration holds the H20
     assert metrics["calibrated"] is True

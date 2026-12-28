@@ -445,3 +445,14 @@ def test_rank_cards_reject_node_without_local_index(tmp_path):
 
     with pytest.raises(ValueError, match="GPU node 1 has no local_index"):
         MachineProfile.from_path(machine).get_rank_cards((0,), 0)
+
+
+def test_machine_rejects_gpu_models_that_differ_by_case(tmp_path):
+    with pytest.raises(ValueError, match="differ only by case, \\['H20', 'h20'\\]"):
+        MachineProfile.from_path(
+            machine_profile_dir(
+                tmp_path,
+                accelerators={"H20": h20_accelerator, "h20": h20_accelerator},
+                gpu_types=["H20", "h20"],
+            )
+        )

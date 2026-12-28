@@ -181,7 +181,8 @@ def read_default_calibration_accelerator() -> dict:
 
 def check_accelerators_form(machine: dict) -> None:
     """Raises `ValueError` for a `machine` section that holds `accelerator`, or `accelerators` that
-    are no mapping of mappings."""
+    are no mapping of mappings or hold two names that differ only by case: a calibration holds a
+    GPU model's files under its name in lower case (`get_gpu_directory`)."""
     if "accelerator" in machine:
         raise ValueError(f"machine.accelerator is not a field: {ACCELERATORS_FORM}")
     accelerators = machine.get("accelerators", {})
@@ -189,6 +190,11 @@ def check_accelerators_form(machine: dict) -> None:
         isinstance(accelerator, dict) for accelerator in accelerators.values()
     ):
         raise ValueError(f"machine.accelerators is {accelerators!r}: {ACCELERATORS_FORM}")
+    if len({gpu_model.lower() for gpu_model in accelerators}) < len(accelerators):
+        raise ValueError(
+            f"machine.accelerators holds names that differ only by case, {list(accelerators)}: a "
+            "calibration holds the files of a GPU model under its name in lower case"
+        )
 
 
 def build_gpu_to_model(machine: dict) -> dict[int, str | None]:
@@ -381,15 +387,15 @@ class MachineProfile:
         )
 
     def get_rank_gpu_model(self, gpus) -> str:
-        """The one GPU model of a serving simulation's ranks, which are on `gpus`
-        (`list_rank_gpu_models`). Raises `ValueError` for ranks on several: a serving simulation
-        gives every rank the times of one GPU model."""
+        """The one GPU model of `gpus` (`list_rank_gpu_models`), for a serving simulation the GPUs
+        of the whole machine: its programs run on every one. Raises `ValueError` for several: a
+        serving simulation gives every rank the times of one GPU model."""
         gpu_models = list(dict.fromkeys(self.list_rank_gpu_models(gpus)))
         if len(gpu_models) > 1:
             raise ValueError(
-                f"the ranks on GPUs {list(gpus)} of the machine profile {self.path} are on several "
-                f"GPU models {gpu_models}, and a serving simulation gives every rank the times of "
-                "one; select GPU nodes of one GPU model"
+                f"the GPUs {list(gpus)} of the machine profile {self.path} are on several GPU "
+                f"models {gpu_models}, and a serving simulation runs its programs on every GPU of "
+                "the machine at the times of one; use a machine profile of one GPU model"
             )
         return gpu_models[0]
 
