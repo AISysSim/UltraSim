@@ -45,21 +45,28 @@ One chakra_et or simai experiment takes the whole GPU. For a serving or training
 
 ## `ultrasim calibrate`
 
-Measure the machine that the command runs on, and write a [calibration](calibration.md).
+Measure the server that the command runs on, and write a [calibration](calibration.md).
 
 ```bash
-ultrasim calibrate --type gpu|cpu|cuda [--input <experiment.yaml>] [--out <directory>]
+ultrasim calibrate --input <experiment.yaml> [--rank <rank>] [--type gpu|cpu] [--out <directory>]
 ```
 
 | Flag | Description | Default |
 | --- | --- | --- |
-| `--type` | What to measure: `gpu`, `cpu` or `cuda`. | Required |
-| `--input` | The experiment to measure for. | Required for `gpu` and `cpu` |
+| `--input` | The experiment to measure for. | Required |
+| `--rank` | For `gpu`, the rank whose GPU model to measure. It also [chooses the GPUs](calibration.md#choose-the-gpus). | `0` |
+| `--type` | What to measure: `gpu` or `cpu`. | `gpu`, then `cpu` if the framework has a `cpu` calibration |
 | `--out` | The calibration directory. | The first directory of `hardware.calibrations` |
 
 ```bash
-ultrasim calibrate --type gpu --input my_experiment.yaml --out calibrations/my-machine
+ultrasim calibrate --input my_experiment.yaml --out calibrations/my-machine
+ultrasim calibrate --type gpu --rank 8 --input my_experiment.yaml --out calibrations/my-machine
 ```
+
+`gpu` measures only what a simulation of the experiment reads and the calibration does not hold. For Megatron with
+`optimizer_cpu_offload`, it needs [70 GiB of free host memory for each GPU](calibration.md#the-fixed-costs-of-cuda).
+
+The exit code is 0 when each type measured everything that it had to.
 
 ## `python -m tools.workload_generator`
 
@@ -131,6 +138,8 @@ leaf_spine: {bandwidth: 400Gbps, latency: 0.001ms}
 | `leaf_spine` | All GPUs of a server connect to one leaf. |
 | `rail_optimized` | Each group of `servers_per_leaf` servers has `gpus_per_server` leaves. GPU *r* of each server connects to leaf *r* of its group. |
 | `fat_tree` | A three-layer fat tree. Each leaf connects to `ports` / 2 GPUs. |
+
+Each GPU gets a `server` and a `local_index`, its index in its server.
 
 `examples/topologies/` has more specs.
 

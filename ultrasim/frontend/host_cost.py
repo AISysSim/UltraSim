@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """A framework's host time as host categories and CUDA-platform terms × the step's counts, from the
-category table of a CPU class and the machine's CUDA terms (`HostProfile`)."""
+category table of a CPU class and the CUDA terms of a GPU model (`HostProfile`)."""
 
 from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -159,7 +160,7 @@ CUDA_TERMS = {
     "nccl_comm_init": (benchmarks.nccl, ("rank",)),
 }
 
-# The rows a run of the machine measured, not a microbenchmark of `calibrate --type cuda`: term to
+# The rows a run of the machine measured, not a microbenchmark of `calibrate --type gpu`: term to
 # its variants. `numa_capacity rank_pages` is the bytes of rank pages one NUMA node held before
 # the next ranks' pages spilled to the other node.
 RECORDED_TERMS = {"numa_capacity": ("rank_pages",)}
@@ -168,36 +169,38 @@ RECORDED_TERMS = {"numa_capacity": ("rank_pages",)}
 class HostProfile:
     """One machine's host costs. The category table (a calibration's `host_costs.csv`): one row a
     key (category, framework, unit), the category one of `CATEGORIES` and the unit one of its units,
-    `value` ns a count. The machine's CUDA terms (a calibration's `cuda_terms.csv`): one row a key
-    (term, variant), the term one of `CUDA_TERMS`, `value` ns a count (a rate: ns a byte), `source`
-    measured or estimated (an NCCL term at world size 1), a recorded term (`RECORDED_TERMS`) its
-    run's name. `queued`: an interaction's unit in
+    `value` ns a count. The CUDA terms of its GPU model (`cuda_terms.csv` of the GPU model's
+    directory of a calibration): one row a key (term, variant), the term one of `CUDA_TERMS`,
+    `value` ns a count (a rate: ns a byte), `source` measured or estimated (an NCCL term at world
+    size 1), a recorded term (`RECORDED_TERMS`) its run's name. `queued`: an interaction's unit in
     seconds, overriding every term marked with its name (0 excludes it); `others`: each phase priced
     `other` (`other`), its framework and unit. A key a table lacks is estimated (`row_ns`,
-    `cuda_ns`) and recorded in `unmeasured`, as is every key read when the profile is not
-    `calibrated`."""
+    `cuda_ns`) and recorded in `unmeasured`; a table no calibration holds lacks every key."""
 
     columns = ["category", "framework", "unit", "value"]
     cuda_columns = ["term", "variant", "unit", "value", "source"]
 
     def __init__(
         self,
-        categories: Path,
+        categories: Path | None,
         cuda_terms: Path | None = None,
-        calibrated: bool = True,
         default_host_profile: HostProfile | None = None,
     ) -> None:
-        """Reads the two tables, refusing in each a header other than its columns, a key twice and a
-        value below 0; in `categories` a phase column, a category not in `CATEGORIES` and a unit not
-        its category's; in `cuda_terms` a term not in `CUDA_TERMS`. `calibrated`: the tables were
-        measured on this machine; `default_host_profile`: the default calibration's profile a key
-        these tables lack is read from first."""
+        """Reads the two tables, one of None holding no row, refusing in each a header other than
+        its columns, a key twice and a value below 0; in `categories` a phase column, a category
+        not in `CATEGORIES` and a unit not its category's; in `cuda_terms` a term not in
+        `CUDA_TERMS`. `default_host_profile`: the default calibration's profile a key these tables
+        lack is read from first; `profile` and `cuda_path` name its table for one of None."""
         self.profile = categories
         self.cuda_path = cuda_terms
-        self.calibrated = calibrated
+        if default_host_profile is not None:
+            self.profile = categories or default_host_profile.profile
+            self.cuda_path = cuda_terms or default_host_profile.cuda_path
         self.default_host_profile = default_host_profile
         self.unmeasured: set[str] = set()
-        self.values = _rows(categories, self.columns, 3)
+        self.values: dict[tuple[str, str, str], float] = {}
+        if categories is not None:
+            self.values = _rows(categories, self.columns, 3)
         for category, framework, unit in self.values:
             if category not in CATEGORIES:
                 raise ValueError(
@@ -220,30 +223,32 @@ class HostProfile:
         self.others: dict[tuple[str, str], str] = {}
 
     @classmethod
-    def load(cls, categories: Path | None, cuda_terms: Path | None) -> HostProfile:
-        """The host profile of a calibration's `categories` and `cuda_terms` tables, each the
-        default calibration's (`get_default_calibration_directory`) when None; calibrated only with
-        both given."""
-        from ultrasim.machine_profile import get_default_calibration_directory
+    def load(cls, categories: Sequence[Path], cuda_terms: Sequence[Path]) -> HostProfile:
+        """The host profile of a machine's `categories` and a GPU model's `cuda_terms` tables, those
+        of each calibration in the order listed: a key reads the first table that holds it, else
+        the default calibration's (`get_default_calibration_directory`)."""
+        from ultrasim.machine_profile import (
+            get_default_calibration_directory,
+            get_default_cuda_terms_path,
+        )
 
-        default_calibration = get_default_calibration_directory()
         default_host_profile = cls(
-            default_calibration / "host_costs.csv", default_calibration / "cuda_terms.csv"
+            get_default_calibration_directory() / "host_costs.csv", get_default_cuda_terms_path()
         )
-        calibrated = categories is not None and cuda_terms is not None
-        return cls(
-            categories or default_host_profile.profile,
-            cuda_terms or default_host_profile.cuda_path,
-            calibrated,
-            default_host_profile,
-        )
+        host_profile = cls(None, None, default_host_profile)
+        # an earlier table is written over a later one
+        for path in reversed(categories):
+            host_profile.values.update(cls(path).values)
+        for path in reversed(cuda_terms):
+            host_profile.cuda_values.update(cls(None, path).cuda_values)
+        return host_profile
 
     def row_ns(self, key: tuple[str, str, str]) -> float:
         """The category row `key`'s ns a count. A key the table lacks reads the default
         calibration's row, else the highest row of its category in the same count unit (`token`,
         `request`), else of its category, else of the table: an unmeasured unit errs slow, and a row
         never reads one of another count unit while its own unit has a row."""
-        if not self.calibrated or key not in self.values:
+        if key not in self.values:
             self.unmeasured.add("host " + " ".join(key))
         if key in self.values:
             return self.values[key]
@@ -288,7 +293,7 @@ class HostProfile:
         else the highest row of its term, else of the table's timed rows (not `RECORDED_TERMS`): an
         unmeasured term errs slow."""
         key = (term, variant)
-        if not self.calibrated or key not in self.cuda_values:
+        if key not in self.cuda_values:
             self.unmeasured.add(f"cuda {term} {variant}")
         if key in self.cuda_values:
             return self.cuda_values[key]
@@ -309,7 +314,7 @@ class HostProfile:
         the default calibration's, else None, which no state fits (the node's capacity is unknown).
         A row the machine lacks is recorded in `unmeasured`."""
         key = ("numa_capacity", "rank_pages")
-        if not self.calibrated or key not in self.cuda_values:
+        if key not in self.cuda_values:
             self.unmeasured.add("cuda numa_capacity rank_pages")
         if key in self.cuda_values:
             return self.cuda_values[key]

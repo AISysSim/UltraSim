@@ -43,6 +43,7 @@ hardware:
 | `nodes[].id` | integer | The node's id. |
 | `nodes[].type` | string | `gpu`, `nvswitch`, `leaf_switch` or `spine_switch`. |
 | `nodes[].server` | integer | For a `gpu` node, its server. |
+| `nodes[].local_index` | integer | For a `gpu` node, the index of the GPU in `nvidia-smi` on its server. Only [`ultrasim calibrate`](calibration.md#choose-the-gpus) reads it. |
 | `nodes[].gpu_type` | string | For a `gpu` node, its [GPU model](experiment-yaml.md#gpu-models), a name in `machine.accelerators`. Required when `machine.accelerators` has more than one. |
 | `switch_ids` | list of integers | The ids of all switch nodes. |
 | `links[].src`, `links[].dst` | integer | The ids of the two nodes that the link connects. |

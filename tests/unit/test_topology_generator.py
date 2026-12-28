@@ -44,10 +44,10 @@ def test_leaf_spine_puts_server_on_one_leaf():
 
     assert topology == {
         "nodes": [
-            {"id": 0, "type": "gpu", "server": 0},
-            {"id": 1, "type": "gpu", "server": 0},
-            {"id": 2, "type": "gpu", "server": 1},
-            {"id": 3, "type": "gpu", "server": 1},
+            {"id": 0, "type": "gpu", "server": 0, "local_index": 0},
+            {"id": 1, "type": "gpu", "server": 0, "local_index": 1},
+            {"id": 2, "type": "gpu", "server": 1, "local_index": 0},
+            {"id": 3, "type": "gpu", "server": 1, "local_index": 1},
             {"id": 4, "type": "nvswitch", "server": 0},
             {"id": 5, "type": "nvswitch", "server": 1},
             {"id": 6, "type": "leaf_switch"},
@@ -105,7 +105,9 @@ def test_fat_tree_matches_example_topology():
     def wires(links):
         return sorted((wire["src"], wire["dst"], wire["bandwidth"]) for wire in links)
 
-    assert topology["nodes"] == example["nodes"]
+    # a SimAI topology file gives no local_index; each server here has one GPU
+    example_gpus = [{**node, "local_index": 0} for node in example["nodes"][:16]]
+    assert topology["nodes"] == example_gpus + example["nodes"][16:]
     assert topology["switch_ids"] == example["switch_ids"]
     assert wires(topology["links"]) == wires(example["links"])
 
@@ -133,6 +135,17 @@ def test_gpu_types_name_gpus_per_server():
 
     gpu_types = [node.get("gpu_type") for node in topology["nodes"]]
     assert gpu_types == ["H20", "H20", "H100", "H100"] + [None] * 5
+
+
+def test_local_index_counts_gpus_per_server():
+    spec = {"shape": "fat_tree", "ports": 4, "gpus_per_server": 8, "gpu_leaf": EDGE}
+
+    topology = generate(parse_spec({**spec, "leaf_spine": UPLINK}))
+
+    # 4^3 / 4 = 16 GPUs in two servers of eight, whatever leaf each GPU is on
+    gpus = [node for node in topology["nodes"] if node["type"] == "gpu"]
+    assert [node["server"] for node in gpus] == [0] * 8 + [1] * 8
+    assert [node["local_index"] for node in gpus] == [0, 1, 2, 3, 4, 5, 6, 7] * 2
 
 
 @pytest.mark.parametrize(

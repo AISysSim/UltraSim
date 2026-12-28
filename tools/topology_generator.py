@@ -28,7 +28,8 @@ the group's leaf r, every leaf on every spine. `fat_tree`: a three-layer fat tre
 
 `gpu_type` is every GPU's, or a list of one for each server, such as [H20, H20, H100, H100].
 
-Ids run GPUs, then NVSwitches, then leaves, then spines; the GPUs of one server are consecutive.
+Ids run GPUs, then NVSwitches, then leaves, then spines; the GPUs of one server are consecutive,
+and a GPU's `local_index` is its index among them.
 """
 
 import argparse
@@ -218,7 +219,8 @@ def generate(spec: Spec) -> dict:
     nodes = []
     for gpu in range(gpu_count):
         server = gpu // spec.gpus_per_server
-        node = {"id": gpu, "type": "gpu", "server": server}
+        local_index = gpu % spec.gpus_per_server
+        node = {"id": gpu, "type": "gpu", "server": server, "local_index": local_index}
         if spec.gpu_types is not None:
             node["gpu_type"] = spec.gpu_types[server]
         nodes.append(node)

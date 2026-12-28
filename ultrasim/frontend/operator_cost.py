@@ -366,6 +366,11 @@ def region_call_starts(operations) -> set[int]:
     return starts
 
 
+# the CUDA terms (`host_cost.CUDA_TERMS`) that pricing a recording's host time reads
+# (`calculate_host_ns`): a host sync's (`calculate_issue_ns`) and a collective's (`_host_call_ns`)
+RECORDING_CUDA_TERMS = ("sync", "nccl_enqueue")
+
+
 class _HostCharge:
     """The host profile's rows an operation is charged at; a row the profile lacks is estimated
     (`HostProfile.row_ns`, `HostProfile.cuda_ns`)."""

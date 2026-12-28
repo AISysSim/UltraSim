@@ -1186,6 +1186,20 @@ def gpu_uuid(ordinal: int) -> str:
     return f"GPU-{uuid.UUID(bytes=raw.raw)}"
 
 
+def read_gpu_name_and_capability(ordinal: int) -> tuple[str, tuple[int, int]]:
+    """The driver's name of the visible GPU of this ordinal and its compute capability, (major,
+    minor), with no context made on it."""
+    driver = _Driver()
+    driver.initialize()
+    device = ctypes.c_int()
+    driver.check(driver.device_get(ctypes.byref(device), ordinal), "get device")
+    name = ctypes.create_string_buffer(256)
+    driver.check(driver.device_name(name, len(name), device.value), "read the gpu's name")
+    # CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR and _MINOR
+    major, minor = (driver.attribute(device.value, attribute) for attribute in (75, 76))
+    return name.value.decode(), (major, minor)
+
+
 def _pin_words(driver, words: np.ndarray) -> tuple[np.ndarray | None, float]:
     """The words, pinned, or None where the driver will not take the pages; the pin's wall
     seconds. Pinned, because the sim image is uploaded whole once and a slice of it a launch; a

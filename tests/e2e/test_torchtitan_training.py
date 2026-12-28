@@ -13,7 +13,7 @@ import ultrasim
 from tests.builders import machine_profile_dir
 from ultrasim import calibrate
 from ultrasim.experiment import Experiment
-from ultrasim.frontend.compute_capability import read_host_compute_capability
+from ultrasim.frontend.host_cards import list_host_cards
 
 pytest.importorskip("torchtitan")
 
@@ -101,7 +101,7 @@ def test_torchtitan_rejects_options_torchtitan_refuses(
 
 
 def test_calibrate_gpu_profiles_torchtitan_op_calls(tmp_path):
-    major, minor = read_host_compute_capability()
+    major, minor = list_host_cards()[0].compute_capability
     machine = machine_profile_dir(
         tmp_path / "machine", gpu_count=2, leaf_switch=True, compute_capability=f"{major}.{minor}"
     )

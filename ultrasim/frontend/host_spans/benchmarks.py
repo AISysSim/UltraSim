@@ -6,7 +6,8 @@ prints `BENCH <mechanism> <value> <spread>`. The CUDA terms' microbenchmarks
 (`host_cost.CUDA_TERMS`), torch, the driver and torch.distributed only, each returning {variant:
 `TermReading`}, or those {term: {variant: ...}} of one benchmark several terms share.
 
-Started by ultrasim.calibrate only; not a user command.
+Started by ultrasim.calibrate only, in a process that sees only the cards it measures
+(`host_cards.select_cards`); not a user command.
 """
 
 from __future__ import annotations
