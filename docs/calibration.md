@@ -9,13 +9,13 @@ measured on a real GPU. A calibration is a directory of such measurements, which
 UltraSim comes with a calibration of an H20 machine, `data/calibrations/h20-node`. The shipped experiments use it and
 need no other calibration.
 
-A simulation with another model, another parallelism or another GPU type still runs. It estimates the times that
+A simulation with another model, another parallelism or another GPU model still runs. It estimates the times that
 were not measured. [`label_to_time_fraction`](output.md#how-much-was-measured) in `metrics.json` gives the measured
 share and the estimated share. Calibrate when the estimated share is too large for your purpose.
 
 ## Requirements
 
-- A machine with the GPU type of the experiment (`hardware.gpu`).
+- A machine with the [GPU model](experiment-yaml.md#gpu-models) that the experiment uses.
 - The [full installation](../README.md#installation).
 - A training or a serving experiment that sets `hardware.machine_profile`.
 

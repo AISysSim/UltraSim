@@ -2,7 +2,6 @@
 # one step of 4 sequences of 1,024 tokens.
 model: data/models/llama_3_2_1b.json
 hardware:
-  gpu: H20
   gpus: 2
   machine_profile: data/machine_profiles/h20-node
   calibrations: [data/calibrations/h20-node]

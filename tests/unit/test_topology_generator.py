@@ -126,6 +126,15 @@ def test_gpu_type_names_every_gpu():
     assert [node.get("gpu_type") for node in topology["nodes"]] == ["H20"] * 4 + [None] * 3
 
 
+def test_gpu_types_name_gpus_per_server():
+    spec = two_servers("leaf_spine", scale_up=FAST, gpu_type=["H20", "H100"])
+
+    topology = generate(parse_spec(spec))
+
+    gpu_types = [node.get("gpu_type") for node in topology["nodes"]]
+    assert gpu_types == ["H20", "H20", "H100", "H100"] + [None] * 5
+
+
 @pytest.mark.parametrize(
     ("fields", "message"),
     [
@@ -134,6 +143,8 @@ def test_gpu_type_names_every_gpu():
         ({"spines": 0}, "at least one spine"),
         ({"gpus_per_server": 0}, "gpus_per_server"),
         ({"gpu_leaf": {"bandwidth": "400Gbps"}}, "gpu_leaf"),
+        ({"gpu_type": 20}, "gpu_type"),
+        ({"gpu_type": ["H20"]}, "one for each of the 2 servers"),
     ],
 )
 def test_spec_rejects_malformed(fields, message):

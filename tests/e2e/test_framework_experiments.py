@@ -31,7 +31,6 @@ def serving_experiment(tmp_path, family: str = "qwen3", **options) -> Experiment
         {
             "model": str(tiny_hf_config(tmp_path, family)),
             "hardware": {
-                "gpu": "H20",
                 "gpus": 2,
                 "machine_profile": str(
                     machine_profile_dir(tmp_path, gpu_count=2, leaf_switch=True)
@@ -135,7 +134,6 @@ def build_training_experiment(
         {
             "model": str(tiny_hf_config(directory, "llama")),
             "hardware": {
-                "gpu": "H20",
                 "gpus": gpu_count,
                 "machine_profile": str(
                     machine_profile_dir(directory, gpu_count=gpu_count, leaf_switch=True)

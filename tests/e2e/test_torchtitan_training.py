@@ -33,7 +33,6 @@ def _build_experiment(
         {
             "model": "llama3/debugmodel",
             "hardware": {
-                "gpu": "H20",
                 "gpus": gpu_count,
                 "machine_profile": str(machine),
                 "calibrations": list(calibrations),

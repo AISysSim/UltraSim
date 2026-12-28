@@ -138,10 +138,10 @@ class MegatronEngine:
     optimizer keeps the fp32 main parameters itself, megatron-core's
     `use_precision_aware_optimizer`; only `record_memory` reads it), `gpu_set` (the GPU set's
     name), `record` (the step `trace.megatron_micro_batch` traces); costed on `pricer`
-    (`operator_cost.RecordingOpCallPricer`), `host_profile` and `eager_kernel_gap_ns` (the machine's
-    eager kernel gap, `MachineProfile.eager_kernel_gap_ns`), its programs on `launcher`; an engine
-    that only traces holds None for them. `traces` (by trace key) and `costs` (by trace key,
-    micro-batches, loads, first launch) hold what one engine traced and costed; a copy
+    (`operator_cost.RecordingOpCallPricer`), `host_profile` and `eager_kernel_gap_ns` (the eager
+    kernel gap of the ranks' GPU model, `MachineProfile.accelerator`), its programs on `launcher`;
+    an engine that only traces holds None for them. `traces` (by trace key) and `costs` (by trace
+    key, micro-batches, loads, first launch) hold what one engine traced and costed; a copy
     (`dataclasses.replace`) starts empty."""
 
     model: dict
@@ -721,7 +721,7 @@ def firing_cost(
     if engine.eager_kernel_gap_ns is None:
         raise ValueError(
             "the engine holds no eager kernel gap: pass eager_kernel_gap_ns "
-            "(MachineProfile.eager_kernel_gap_ns) to cost its launches"
+            "(of MachineProfile.accelerator) to cost its launches"
         )
     reads = operator_reads(traced, engine, loads)
     config = Path(engine.config)

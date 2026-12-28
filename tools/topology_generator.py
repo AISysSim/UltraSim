@@ -18,13 +18,15 @@ The spec:
     scale_up: {bandwidth: 3600Gbps, latency: 0.0002ms}   # omitted for servers with no NVSwitch
     gpu_leaf: {bandwidth: 400Gbps, latency: 0.001ms}
     leaf_spine: {bandwidth: 400Gbps, latency: 0.001ms}   # omitted for no spine
-    gpu_type: H20             # for a machine profile; omitted for a chakra_et or simai experiment
+    gpu_type: H20             # a GPU model of machine.accelerators; omitted where it holds one
 
 `leaf_spine`: every GPU of a server on one leaf, `servers_per_leaf` servers a leaf, every leaf on
 every spine. `rail_optimized`: GPU r of every server of a group of `servers_per_leaf` servers on
 the group's leaf r, every leaf on every spine. `fat_tree`: a three-layer fat tree of switches with
 `ports` ports, which holds ports^3 / 4 GPUs; it takes `ports` in place of `servers`,
 `servers_per_leaf` and `spines`, and `leaf_spine` is the link between two switches of any layers.
+
+`gpu_type` is every GPU's, or a list of one for each server, such as [H20, H20, H100, H100].
 
 Ids run GPUs, then NVSwitches, then leaves, then spines; the GPUs of one server are consecutive.
 """
@@ -52,7 +54,8 @@ class LinkSettings:
 
 @dataclass(frozen=True)
 class Spec:
-    """A topology spec as read. `sizes` holds the shape's own counts (`SHAPE_TO_SIZE_KEYS`)."""
+    """A topology spec as read. `sizes` holds the shape's own counts (`SHAPE_TO_SIZE_KEYS`);
+    `gpu_types` each server's GPU model, None where the spec names none."""
 
     shape: str
     gpus_per_server: int
@@ -60,7 +63,7 @@ class Spec:
     scale_up: LinkSettings | None
     gpu_leaf: LinkSettings
     leaf_spine: LinkSettings | None
-    gpu_type: str | None
+    gpu_types: tuple[str, ...] | None
 
 
 def read_link_settings(where: str, declared) -> LinkSettings:
@@ -118,9 +121,6 @@ def parse_spec(declared: dict, path="spec") -> Spec:
         if sizes["spines"] == 0 and leaf_count > 1:
             raise ValueError(f"{path}: {leaf_count} leaves take at least one spine; spines is 0")
     scale_up = declared.get("scale_up")
-    gpu_type = declared.get("gpu_type")
-    if gpu_type is not None and not isinstance(gpu_type, str):
-        raise ValueError(f"{path}: gpu_type is a GPU type's name, not {gpu_type!r}")
     return Spec(
         shape,
         gpus_per_server,
@@ -132,8 +132,35 @@ def parse_spec(declared: dict, path="spec") -> Spec:
             if "leaf_spine" in declared
             else None
         ),
-        gpu_type,
+        read_gpu_types(
+            f"{path}: gpu_type",
+            declared.get("gpu_type"),
+            count_gpus(shape, gpus_per_server, sizes) // gpus_per_server,
+        ),
     )
+
+
+def read_gpu_types(where: str, declared, server_count: int) -> tuple[str, ...] | None:
+    """Each server's GPU model: `declared` for all, or its item for each."""
+    if declared is None:
+        return None
+    gpu_types = [declared] * server_count if isinstance(declared, str) else declared
+    if (
+        not isinstance(gpu_types, list)
+        or len(gpu_types) != server_count
+        or not all(isinstance(gpu_type, str) for gpu_type in gpu_types)
+    ):
+        raise ValueError(
+            f"{where} is a GPU model's name, or a list of names, one for each of the "
+            f"{server_count} servers, not {declared!r}"
+        )
+    return tuple(gpu_types)
+
+
+def count_gpus(shape: str, gpus_per_server: int, sizes: dict) -> int:
+    if shape == "fat_tree":
+        return sizes["ports"] ** 3 // 4
+    return sizes["servers"] * gpus_per_server
 
 
 def count_leaves(shape: str, gpus_per_server: int, sizes: dict) -> int:
@@ -184,18 +211,16 @@ def build_switch_links(spec: Spec, gpu_count: int) -> tuple[list[str], list[tupl
 
 def generate(spec: Spec) -> dict:
     """The topology of `spec`."""
-    if spec.shape == "fat_tree":
-        gpu_count = spec.sizes["ports"] ** 3 // 4
-    else:
-        gpu_count = spec.sizes["servers"] * spec.gpus_per_server
+    gpu_count = count_gpus(spec.shape, spec.gpus_per_server, spec.sizes)
     server_count = gpu_count // spec.gpus_per_server
     nvswitch_count = 0 if spec.scale_up is None else server_count
     switch_types, switch_links = build_switch_links(spec, gpu_count)
     nodes = []
     for gpu in range(gpu_count):
-        node = {"id": gpu, "type": "gpu", "server": gpu // spec.gpus_per_server}
-        if spec.gpu_type is not None:
-            node["gpu_type"] = spec.gpu_type
+        server = gpu // spec.gpus_per_server
+        node = {"id": gpu, "type": "gpu", "server": server}
+        if spec.gpu_types is not None:
+            node["gpu_type"] = spec.gpu_types[server]
         nodes.append(node)
     nodes += [
         {"id": gpu_count + server, "type": "nvswitch", "server": server}

@@ -355,7 +355,7 @@ def test_pricer_uses_default_table_mode(monkeypatch, tmp_path):
     machine.parent.mkdir(parents=True)
     default_accelerator = {**_ACCELERATOR, "peak_memory_bandwidth_GBps": 0.5}
     machine.write_text(
-        json.dumps({"machine": {"accelerator": default_accelerator}}), encoding="utf-8"
+        json.dumps({"machine": {"accelerators": {"H20": default_accelerator}}}), encoding="utf-8"
     )
 
     ms, kernels, label = _build_pricer().price(

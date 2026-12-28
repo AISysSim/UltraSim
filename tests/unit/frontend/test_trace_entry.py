@@ -6,12 +6,14 @@
 import json
 
 import numpy as np
+import pytest
 import torch
 import torch.distributed as dist
 
 import ultrasim
 from tests.builders import (
     fake_calibration,
+    h20_accelerator,
     machine_profile_dir,
     toy_layer_model,
     write_profiling_run,
@@ -41,6 +43,23 @@ def test_trace_forms_give_equal_workloads(monkeypatch, tmp_path):
     assert np.array_equal(block.workload.stream, decorated.workload.stream)
 
 
+def test_trace_rejects_several_gpu_models(monkeypatch, tmp_path):
+    fake_modules(monkeypatch, ["megatron"])
+    fake_calibration(fake_data_dir(monkeypatch, tmp_path))
+    directory = machine_profile_dir(
+        tmp_path,
+        gpu_count=2,
+        accelerators={"H20": h20_accelerator, "H100": h20_accelerator},
+        gpu_types=["H20", "H100"],
+    )
+    machine = MachineProfile.from_path(directory)
+
+    with pytest.raises(ValueError, match="several GPU models"):
+        ultrasim.trace(machine=machine, world_size=2)
+    # the first GPU alone is one GPU model
+    ultrasim.trace(machine=machine, world_size=1)
+
+
 def test_trace_holds_the_memory_of_the_traced_rank(monkeypatch, tmp_path):
     fake_modules(monkeypatch, ["megatron"])
     fake_calibration(fake_data_dir(monkeypatch, tmp_path))
@@ -57,7 +76,7 @@ def test_trace_holds_the_memory_of_the_traced_rank(monkeypatch, tmp_path):
         "activations": 2 * 4 * 2048 * 1024,
     }
     assert traces.memory["peak_memory_bytes"] == 20 * 2**20
-    gpu_memory_bytes = machine.gpu_memory_bytes
+    gpu_memory_bytes = 102010781696  # the H20's
     assert traces.memory["memory_headroom_bytes"] == gpu_memory_bytes - 2**30 - 20 * 2**20
     assert traces.memory["memory_fit"] == "ok"
 

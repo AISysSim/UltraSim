@@ -2,19 +2,21 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """A machine profile: the datasheet of one machine, `machine.json` in its directory. It holds a
-config's machine facts (its `machine` section, `payload_mtu_bytes`, `nccl_channels`),
-`graph_kernel_gap_ns` (the device gap before each kernel a CUDA graph launches on this GPU, in ns),
-`eager_kernel_gap_ns` (the device gap before each device event, a kernel, memset or memcpy, launched
-outside a CUDA graph while the host keeps the stream fed, in ns: the device-wide idle of a steady
-eager step in gaps a host stall does not explain and its collectives do not end, over its device
-events but its collectives' launches) and `pcie_bytes_per_s` (the host link's datasheet
-peak, one direction). The machine section's `accelerator` holds the GPU's datasheet facts an
-estimate reads and `gpu_memory_bytes`, the simulated GPU's memory as the driver reports its
-total (what vLLM sizes its KV cache from; a profile with no driver reading writes the datasheet
-capacity in decimal bytes), its
-`collective_tables` the published collective tables the lowering prices each tuned collective from,
-and its `collective_library` (`name`, `version`) the collective library the machine's runs load,
-which NCCL's tuner checks against the libraries whose decisions it reproduces.
+config's machine facts (its `machine` section, `payload_mtu_bytes`, `nccl_channels`) and
+`pcie_bytes_per_s` (the host link's datasheet peak, one direction). The machine section's
+`accelerators` map each GPU model's name to its datasheet, and a GPU node names its GPU model with
+`gpu_type`, which it may leave out where `accelerators` hold one entry; an entry no node names is
+not read. An entry holds the GPU's datasheet facts an estimate reads; `gpu_memory_bytes`, the
+simulated GPU's memory as the driver reports its total (what vLLM sizes its KV cache from; a profile
+with no driver reading writes the datasheet capacity in decimal bytes); `graph_kernel_gap_ns` (the
+device gap before each kernel a CUDA graph launches on this GPU, in ns); and `eager_kernel_gap_ns`
+(the device gap before each device event, a kernel, memset or memcpy, launched outside a CUDA graph
+while the host keeps the stream fed, in ns: the device-wide idle of a steady eager step in gaps a
+host stall does not explain and its collectives do not end, over its device events but its
+collectives' launches). The machine section's `collective_tables` are the published collective
+tables the lowering prices each tuned collective from, and its `collective_library` (`name`,
+`version`) the collective library the machine's runs load, which NCCL's tuner checks against the
+libraries whose decisions it reproduces.
 
 A calibration: a directory of points measured on that machine, which an Experiment names in
 `hardware.calibrations` and `ultrasim calibrate` writes. `operators/<gpu>/<run id>/` is a run of
@@ -35,8 +37,8 @@ PyTorch reserves) and `workspace_bytes` (the PyTorch bytes a thread's cuBLAS and
 workspaces hold until the process ends, `scripts.non_torch_units --workspace-threads`; no op's
 scratch). Each other file is read from the first
 calibration holding it, the default calibration's (`get_default_calibration_directory`) where none
-does. A GPU's profiling table always holds the default calibration's runs of that GPU. A machine is
-uncalibrated when no run holds its GPU: every op call time is then estimated on the default
+does. A GPU's profiling table always holds the default calibration's runs of that GPU. A GPU model
+is uncalibrated when no run holds it: every op call time is then estimated on the default
 calibration's efficiency models at its own datasheet's peaks (`list_default_calibration_runs`).
 """
 
@@ -56,7 +58,13 @@ non_torch_keys = (
     "trainer_non_torch_bytes",
     "workspace_bytes",
 )
-profile_keys = ("graph_kernel_gap_ns", "eager_kernel_gap_ns", "pcie_bytes_per_s")
+profile_keys = ("pcie_bytes_per_s",)
+KERNEL_GAP_KEYS = ("graph_kernel_gap_ns", "eager_kernel_gap_ns")
+ACCELERATORS_FORM = (
+    'the machine section holds each GPU model\'s datasheet by its name, "accelerators": '
+    '{"<gpu_type>": {"peak_tflops_mm": ..., ...}}, and a machine profile\'s entries also hold '
+    f"{' and '.join(KERNEL_GAP_KEYS)}"
+)
 calibrate_hint = (
     "this simulation is uncalibrated: no calibration holds a run of its GPU, so every op call "
     "time is a datasheet estimate (the roofline at the machine profile's peaks over the default "
@@ -129,12 +137,62 @@ def list_default_calibration_runs() -> tuple[Path, ...]:
 
 
 def read_default_calibration_accelerator() -> dict:
-    """The `accelerator` of the machine the default calibration was measured on, at whose peaks its
+    """The datasheet of the GPU model the default calibration was measured on, at whose peaks its
     points' efficiencies are read."""
     path = (
         data_dir() / "machine_profiles" / get_default_calibration_directory().name / "machine.json"
     )
-    return json.loads(path.read_text(encoding="utf-8"))["machine"]["accelerator"]
+    return json.loads(path.read_text(encoding="utf-8"))["machine"]["accelerators"]["H20"]
+
+
+def check_accelerators_form(machine: dict) -> None:
+    """Raises `ValueError` for a `machine` section that holds `accelerator`, or `accelerators` that
+    are no mapping of mappings."""
+    if "accelerator" in machine:
+        raise ValueError(f"machine.accelerator is not a field: {ACCELERATORS_FORM}")
+    accelerators = machine.get("accelerators", {})
+    if not isinstance(accelerators, dict) or not all(
+        isinstance(accelerator, dict) for accelerator in accelerators.values()
+    ):
+        raise ValueError(f"machine.accelerators is {accelerators!r}: {ACCELERATORS_FORM}")
+
+
+def build_gpu_to_model(machine: dict) -> dict[int, str | None]:
+    """Each GPU node's id to its GPU model, in the order of the nodes of `machine`, a machine
+    section `check_accelerators_form` passes: the node's `gpu_type`, else the one entry of
+    `accelerators`; None in a machine that declares neither. Raises `ValueError` for a `gpu_type`
+    that `accelerators` lack, and for a node with none where they hold several."""
+    accelerators = machine.get("accelerators", {})
+    only_gpu_model = next(iter(accelerators)) if len(accelerators) == 1 else None
+    gpu_to_model = {}
+    for node in machine["topology"]["nodes"]:
+        if node["type"] != "gpu":
+            continue
+        gpu_model = node.get("gpu_type") or only_gpu_model
+        if gpu_model is None and accelerators:
+            raise ValueError(
+                f"GPU node {node['id']} has no gpu_type: where machine.accelerators holds several "
+                f"GPU models, here {list(accelerators)}, each GPU node names its own"
+            )
+        if gpu_model is not None and gpu_model not in accelerators:
+            raise ValueError(
+                f"GPU node {node['id']}'s gpu_type {gpu_model!r} has no entry in "
+                f"machine.accelerators, which holds {list(accelerators)}: add its datasheet"
+            )
+        gpu_to_model[node["id"]] = gpu_model
+    return gpu_to_model
+
+
+def _check_gpus_exist(gpus, topology: dict, path: Path) -> None:
+    """Raises `ValueError` for `gpus` that `topology`, the profile `path`'s composed for them,
+    lacks."""
+    gpu_ids = {node["id"] for node in topology["nodes"] if node["type"] == "gpu"}
+    missing = [gpu for gpu in gpus if gpu not in gpu_ids]
+    if missing:
+        raise ValueError(
+            f"GPUs {missing}: the machine profile {path} composed for {len(gpus)} GPUs has GPUs "
+            f"{sorted(gpu_ids)}"
+        )
 
 
 class MachineProfile:
@@ -143,9 +201,10 @@ class MachineProfile:
 
     def __init__(self, path: Path, declared: dict, calibrations=()) -> None:
         """`declared`: the datasheet `path`/machine.json; `calibrations`: the calibration
-        directories, a file read from the first that holds it. A datasheet holding a memory unit is
-        refused: a unit is measured, so a calibration holds it. Raises `ValueError` for that
-        datasheet."""
+        directories, a file read from the first that holds it. Raises `ValueError` for a datasheet
+        that holds a memory unit (a unit is measured, so a calibration holds it), that holds a
+        kernel gap outside its GPU model's entry or no `machine.accelerators`, and as
+        `check_accelerators_form` and `build_gpu_to_model` do."""
         self.path = path
         """The profile directory."""
         self.declared = declared
@@ -158,12 +217,18 @@ class MachineProfile:
                 f"{path}/machine.json holds the measured {measured}: a calibration's "
                 "non_torch_units.json holds them"
             )
+        try:
+            check_accelerators_form(declared["machine"])
+            misplaced = [key for key in KERNEL_GAP_KEYS if key in declared]
+            if misplaced:
+                raise ValueError(f"{misplaced} are not top-level fields: {ACCELERATORS_FORM}")
+            if not declared["machine"].get("accelerators"):
+                raise ValueError(f"machine.accelerators holds no GPU model: {ACCELERATORS_FORM}")
+            build_gpu_to_model(declared["machine"])
+        except ValueError as error:
+            raise ValueError(f"{path}/machine.json: {error}") from error
         units_path = self.calibrated("non_torch_units.json")
         units = json.loads(units_path.read_text(encoding="utf-8")) if units_path else {}
-        self.graph_kernel_gap_ns = declared["graph_kernel_gap_ns"]
-        """The gap between two kernels of a CUDA graph, in ns."""
-        self.eager_kernel_gap_ns = declared["eager_kernel_gap_ns"]
-        """The gap before each kernel launched outside a CUDA graph, in ns."""
         self.nccl_connect_bytes = None
         """The bytes an NCCL group's first collective adds beyond torch's, by group size; None if
         unmeasured."""
@@ -183,23 +248,32 @@ class MachineProfile:
         """The bytes of PyTorch memory a thread's math library workspaces (cuBLAS and cuBLASLt)
         hold until the process ends, for each thread that runs a GEMM, `scripts.non_torch_units
         --workspace-threads`; None if unmeasured."""
-        self.gpu_memory_bytes = declared["machine"]["accelerator"]["gpu_memory_bytes"]
-        """The GPU's memory, in bytes."""
 
-    @property
-    def gpu(self) -> str:
-        """The GPU type of the machine's GPU nodes (`H20`)."""
-        return next(
-            node["gpu_type"]
-            for node in self.declared["machine"]["topology"]["nodes"]
-            if node["type"] == "gpu"
-        )
+    def is_calibrated(self, gpu_model: str) -> bool:
+        """Whether a run of a calibration, the default calibration's included, holds
+        `gpu_model`."""
+        return bool(self.list_profiling_runs(gpu_model))
 
-    @property
-    def is_calibrated(self) -> bool:
-        """Whether a run of a calibration, the default calibration's included, holds the machine's
-        GPU."""
-        return bool(self.list_profiling_runs(self.gpu))
+    def list_rank_gpu_models(self, gpus) -> list[str]:
+        """The GPU model of each rank, rank r on `gpus[r]`, a GPU node id of the machine composed
+        for `gpus` (`sim_config`). Raises `ValueError` for a GPU it lacks."""
+        gpus = list(gpus)
+        machine = self.declared["machine"]
+        topology = _composed_topology(machine["topology"], len(gpus))
+        _check_gpus_exist(gpus, topology, self.path)
+        gpu_to_model = build_gpu_to_model({**machine, "topology": topology})
+        return [gpu_to_model[gpu] for gpu in gpus]
+
+    def get_rank_gpu_model(self, gpus) -> str:
+        """The one GPU model of the ranks on `gpus` (`list_rank_gpu_models`). Raises `ValueError`
+        for ranks on several: a simulation gives every rank the times of one GPU model."""
+        gpu_models = list(dict.fromkeys(self.list_rank_gpu_models(gpus)))
+        if len(gpu_models) > 1:
+            raise ValueError(
+                f"the ranks on GPUs {list(gpus)} of the machine profile {self.path} are on several "
+                f"GPU models {gpu_models}; select GPU nodes of one GPU model"
+            )
+        return gpu_models[0]
 
     def calibrated(self, name: str) -> Path | None:
         """`name` in the first calibration that holds it; None in none."""
@@ -233,13 +307,8 @@ class MachineProfile:
         profile_gpu_count = sum(1 for node in machine["topology"]["nodes"] if node["type"] == "gpu")
         composed = len(gpus) > profile_gpu_count
         topology = _composed_topology(machine["topology"], len(gpus))
+        _check_gpus_exist(gpus, topology, self.path)
         gpu_nodes = {node["id"]: node for node in topology["nodes"] if node["type"] == "gpu"}
-        missing = [gpu for gpu in gpus if gpu not in gpu_nodes]
-        if missing:
-            raise ValueError(
-                f"GPUs {missing}: the machine profile {self.path} composed for {len(gpus)} GPUs "
-                f"has GPUs {sorted(gpu_nodes)}"
-            )
         switches = [node for node in topology["nodes"] if node["type"] != "gpu"]
         renumbered = {gpu: index for index, gpu in enumerate(gpus)}
         renumbered.update({node["id"]: len(gpus) + index for index, node in enumerate(switches)})
@@ -297,22 +366,13 @@ class MachineProfile:
         )
         return {"format": "ultrasim.config.v1", **self.config(), "machine": machine}
 
-    def check_gpu(self, gpu: str, machine: dict) -> None:
-        """Raises `ValueError` unless `gpu` is the one GPU type of `machine` (a config's machine
-        section)."""
-        nodes = machine["topology"]["nodes"]
-        gpu_types = {node["gpu_type"] for node in nodes if node["type"] == "gpu"}
-        if gpu_types != {gpu}:
-            raise ValueError(
-                f"hardware.gpu {gpu}; the machine profile {self.path} has {sorted(gpu_types)}"
-            )
-
-    def list_profiling_runs(self, gpu: str) -> tuple[Path, ...]:
-        """The runs of the profiling table of the GPU type `gpu`, highest precedence first: the
-        runs of `operators/<gpu>` of each calibration, newest first, the calibrations in the order
-        listed, then the default calibration's (`get_default_calibration_directory`), listed or not.
-        `ProfilingTable.from_run_directories` reads them. Empty when no calibration holds the GPU:
-        every op call time is then estimated."""
+    def list_profiling_runs(self, gpu_model: str) -> tuple[Path, ...]:
+        """The runs of the profiling table of `gpu_model`, highest precedence first: the runs of
+        `operators/<gpu_model>`, its name in lower case, of each calibration, newest first, the
+        calibrations in the order listed, then the default calibration's
+        (`get_default_calibration_directory`), listed or not. `ProfilingTable.from_run_directories`
+        reads them. Empty when no calibration holds the GPU: every op call time is then
+        estimated."""
         from .frontend.compute_modeling.pricing import list_calibration_runs
 
         runs = []
@@ -320,29 +380,36 @@ class MachineProfile:
         for calibration in (*self.calibrations, get_default_calibration_directory()):
             if calibration.resolve() not in seen:
                 seen.add(calibration.resolve())
-                runs += list_calibration_runs(calibration / "operators" / gpu.lower())
+                runs += list_calibration_runs(calibration / "operators" / gpu_model.lower())
         return tuple(runs)
 
-    def accelerator(self) -> dict:
-        """The machine section's `accelerator` and `pcie_bytes_per_s`, refused without a field an
-        estimate reads or without the compute capability a trace is at (`ValueError`): a trace
-        never falls back on the tracing host's GPU."""
+    def accelerator(self, gpu_model: str) -> dict:
+        """The datasheet of `gpu_model`, its entry of the machine section's `accelerators`, and
+        `pcie_bytes_per_s`, refused without a field a simulation reads or without the compute
+        capability a trace is at (`ValueError`): a trace never falls back on the tracing host's
+        GPU."""
         from .frontend.compute_modeling.pricing import ACCELERATOR_FIELDS
 
-        fields = (*ACCELERATOR_FIELDS, "compute_capability")
-        declared = self.declared["machine"].get("accelerator", {})
+        fields = (
+            *ACCELERATOR_FIELDS,
+            "compute_capability",
+            "gpu_memory_bytes",
+            *KERNEL_GAP_KEYS,
+        )
+        declared = self.declared["machine"]["accelerators"][gpu_model]
         lacking = [field for field in fields if field not in declared]
         lacking += [field for field in ("pcie_bytes_per_s",) if field not in self.declared]
         if lacking:
             raise ValueError(
-                f"{self.path}/machine.json: an estimate and a trace read the GPU's datasheet "
-                f"machine.accelerator {list(fields)} and pcie_bytes_per_s; it lacks {lacking}"
+                f"{self.path}/machine.json: a simulation reads {list(fields)} of "
+                f"machine.accelerators[{gpu_model!r}] and pcie_bytes_per_s; it lacks {lacking}"
             )
         return {**declared, "pcie_bytes_per_s": self.declared["pcie_bytes_per_s"]}
 
-    def host_profile(self):
-        """The machine's `HostProfile`: its calibration's `host_costs.csv` and `cuda_terms.csv`,
-        the default calibration's for a table no calibration holds."""
+    def host_profile(self, gpu_model: str):
+        """The `HostProfile` of the ranks on `gpu_model`: the calibration's `host_costs.csv` and
+        `cuda_terms.csv`, the default calibration's for a table no calibration holds. A calibration
+        holds one of each for the machine, so every GPU model reads the same two."""
         from .frontend.host_cost import HostProfile
 
         return HostProfile.load(

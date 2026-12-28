@@ -22,6 +22,7 @@ messages and replies.
 | `simulation program` | One `OpGraph`, one simulation config and the columns they lower to (`SimProgram`, layer 3; short word "program") |
 | `simulation timeline` | The immutable output of the engine, in nanoseconds |
 | `machine profile` | The datasheet of one machine (`machine.json`), which holds nothing measured |
+| `GPU model` | One model of GPU, such as `H20`: a name in the machine section's `accelerators`, which holds its datasheet. A GPU node names its own with `gpu_type`, and a rank has the GPU model of its node |
 | `calibration` | A directory of points measured on one machine, written by `ultrasim calibrate` |
 | `default calibration` | The calibration `data/calibrations/h20-node`, measured on an H20 and shipped with the package. A simulation reads from it what its own calibrations lack: host rows, CUDA terms and memory units, and, for a GPU none of its calibrations holds, the efficiency models of its profiling table, read at that GPU's own peaks. A calibrate never writes into it |
 | `op` | One op a framework calls, named by its qualified op name: an aten op, a custom op, a library entry point, a Triton kernel, or an Inductor fused group (`inductor_fused_kernel`). One priced call is one traced dispatcher call, never a module and never a GPU kernel name |

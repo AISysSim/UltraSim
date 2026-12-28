@@ -2,7 +2,6 @@
 # servers: a sweep over 4 request rates (examples/workloads/serve_grid/).
 model: data/models/qwen3_30b_a3b.json
 hardware:
-  gpu: H20
   gpus: 32
   machine_profile: data/machine_profiles/h20-4srv-200g-tuned
   calibrations: [data/calibrations/h20-node]

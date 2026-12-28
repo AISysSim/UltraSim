@@ -2,7 +2,6 @@
 # each of which starts its next session when its last one ends.
 model: data/models/qwen3_8b.json
 hardware:
-  gpu: H20
   gpus: 8
   machine_profile: data/machine_profiles/h20-node
   calibrations: [data/calibrations/h20-node]

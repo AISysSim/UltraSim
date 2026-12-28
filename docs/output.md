@@ -42,7 +42,7 @@ A row of `timeline.jsonl` has `arrival_ns`, `queued_ns`, `first_scheduled_ns`, `
 | `train_step_s` | The time of one training step: every optimizer step of the workload. |
 | `model_flops` | The FLOPs of the forward and backward passes on all training GPUs, over every optimizer step of the workload, without the operations that activation recomputation runs again. |
 | `hardware_flops` | As `model_flops`, with the operations that activation recomputation runs again. |
-| `peak_flops_per_s` | The 16-bit dense matrix-multiply peak of one accelerator: `peak_tflops_mm` of the machine profile x 1e12. |
+| `peak_flops_per_s` | The 16-bit dense matrix-multiply peak of one GPU: `peak_tflops_mm` of its [GPU model](experiment-yaml.md#gpu-models) x 1e12. |
 | `mfu` | Model FLOPs utilization: `model_flops` / (`peak_flops_per_s` x count of training GPUs x `train_step_s`). |
 | `hfu` | Hardware FLOPs utilization: `hardware_flops` / (`peak_flops_per_s` x count of training GPUs x `train_step_s`). |
 
@@ -128,7 +128,7 @@ the operation times in the place of UltraSim.
 
 | Metric | Description |
 | --- | --- |
-| `calibrated` | `false` when there is no measurement for the GPU type. |
+| `calibrated` | `false` when there is no measurement for the GPU model. |
 | `unmeasured_points` | The count of values that the simulation estimated. |
 | `label_to_time_fraction` | The share of the device time from each source below. |
 

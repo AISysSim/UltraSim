@@ -20,6 +20,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ultrasim.engine.lowering import library
+from ultrasim.machine_profile import build_gpu_to_model, check_accelerators_form
 
 from .device_protocol import SCALE_UP_LINK_KIND, node_device_kinds
 
@@ -201,14 +202,18 @@ def canonicalize_physical_topology(
 
 
 def load_physical_topology(section: dict, path: Path) -> PhysicalTopologyDocument:
-    """Validate the `machine` section of the configuration file at `path`, its device directory
-    (`topology.device_directory`) a path relative to that file, carried as an absolute one."""
+    """Validate the `machine` section of the configuration file at `path`, each GPU node's GPU model
+    included (`build_gpu_to_model`), its device directory (`topology.device_directory`) a path
+    relative to that file, carried as an absolute one."""
     topology = section.get("topology")
     if isinstance(topology, dict) and "device_directory" in topology:
         directory = str(path.parent / topology["device_directory"])
         section = {**section, "topology": {**topology, "device_directory": directory}}
     try:
-        return _document(json.dumps(section), path=path)
+        check_accelerators_form(section)
+        document = _document(json.dumps(section), path=path)
+        build_gpu_to_model(section)
+        return document
     except ValueError as exc:
         raise ValueError(f"invalid machine section in {path}: {exc}") from exc
 

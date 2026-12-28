@@ -6,7 +6,6 @@ it. [`examples/`](../examples) has experiments to copy from.
 ```yaml
 model: data/models/llama_3_2_1b.json
 hardware:
-  gpu: H20
   gpus: 8
   machine_profile: data/machine_profiles/h20-node
   calibrations: [data/calibrations/h20-node]
@@ -52,12 +51,6 @@ A relative path is relative to the directory in which you run the command.
 
 The machine to simulate.
 
-**`hardware.gpu`**: [string]
-
-| Description | Default |
-| --- | --- |
-| The GPU type, such as `H20`. | Required |
-
 **`hardware.gpus`**: [integer]
 
 | Description | Default |
@@ -68,7 +61,7 @@ The machine to simulate.
 
 | Description | Default |
 | --- | --- |
-| A directory that describes the machine: its GPU, its CPU and its [network](network.md). | Required |
+| A directory that describes the machine: its [GPU models](#gpu-models), its CPU and its [network](network.md). | Required |
 
 **`hardware.calibrations`**: [list of strings]
 
@@ -76,13 +69,47 @@ The machine to simulate.
 | --- | --- |
 | [Calibration](calibration.md) directories. | `[]` |
 
+### GPU models
+
+The `machine.json` of a machine profile describes each GPU model of the machine in `machine.accelerators`, under the
+name of the GPU model. A `gpu` node of the [topology](network.md#the-topology) names its GPU model with `gpu_type`:
+
+```json
+"machine": {
+  "accelerators": {
+    "H20": {"peak_tflops_mm": ..., "compute_capability": ..., ...},
+    "H100": {"peak_tflops_mm": ..., "compute_capability": ..., ...}
+  },
+  "topology": {
+    "nodes": [
+      {"id": 0, "type": "gpu", "server": 0, "local_index": 0, "gpu_type": "H20"},
+      {"id": 1, "type": "gpu", "server": 1, "local_index": 0, "gpu_type": "H100"},
+      ...
+```
+
+When `machine.accelerators` has one GPU model, a `gpu` node can leave out `gpu_type`. All fields of a GPU model are
+required:
+
+| Field | Description |
+| --- | --- |
+| `peak_tflops_mm` | The 16-bit dense matrix-multiply peak, in TFLOP/s. |
+| `peak_memory_bandwidth_GBps` | The memory bandwidth, in GB/s. |
+| `multiprocessor_count` | The count of streaming multiprocessors. |
+| `compute_capability` | The CUDA compute capability, as a string such as `"9.0"`. |
+| `gpu_memory_bytes` | The memory of the GPU, in bytes. |
+| `graph_kernel_gap_ns` | The gap before each GPU kernel that a CUDA graph starts, in nanoseconds. |
+| `eager_kernel_gap_ns` | The gap before each GPU kernel, memset or memcpy outside a CUDA graph, in nanoseconds. |
+
+The GPUs that one training experiment, one serving experiment or one [`ultrasim.trace`](python.md) uses must be of
+one GPU model. The machine can have others.
+
 ### `hardware` of a chakra_et experiment
 
 **`hardware.machine`**: [mapping]
 
 | Description | Default |
 | --- | --- |
-| The machine. Its `topology` lists the [nodes and the links](network.md#the-topology) of the network. | Required |
+| The machine. Its `topology` lists the [nodes and the links](network.md#the-topology) of the network. Its `accelerators`, which only [NCCL's tuner](network.md#nccls-tuner) reads, holds the `compute_capability` of each [GPU model](#gpu-models). | Required |
 
 **`hardware.network`**: [mapping]
 

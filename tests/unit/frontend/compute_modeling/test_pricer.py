@@ -4,7 +4,6 @@
 """`ultrasim.Pricer`: a pricer passed to `ultrasim.trace` gives each priced operation its time on
 the device and changes nothing else, and with none passed the built-in GPU pricing gives it."""
 
-import json
 import math
 
 import pytest
@@ -12,7 +11,7 @@ import torch
 import torch.distributed as dist
 
 import ultrasim
-from tests.builders import fake_calibration, machine_profile_dir
+from tests.builders import fake_calibration, h20_accelerator, machine_profile_dir
 from tests.common import op_graph_records, rank_operations
 from tests.fakes import fake_data_dir, fake_modules
 from ultrasim.frontend import tracing
@@ -84,15 +83,12 @@ def machine(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def uncalibrated_machine(machine):
+def uncalibrated_machine(machine, tmp_path):
     """`machine` with GPUs that no calibration run holds."""
-    path = machine.path / "machine.json"
-    declared = json.loads(path.read_text(encoding="utf-8"))
-    for node in declared["machine"]["topology"]["nodes"]:
-        if node["type"] == "gpu":
-            node["gpu_type"] = "B200"
-    path.write_text(json.dumps(declared), encoding="utf-8")
-    return MachineProfile.from_path(machine.path)
+    directory = machine_profile_dir(
+        tmp_path / "uncalibrated", gpu_count=2, accelerators={"B200": h20_accelerator}
+    )
+    return MachineProfile.from_path(directory)
 
 
 def trace_reduced_linear(machine, pricer=None):

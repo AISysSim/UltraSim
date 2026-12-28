@@ -43,6 +43,7 @@ hardware:
 | `nodes[].id` | integer | The node's id. |
 | `nodes[].type` | string | `gpu`, `nvswitch`, `leaf_switch` or `spine_switch`. |
 | `nodes[].server` | integer | For a `gpu` node, its server. |
+| `nodes[].gpu_type` | string | For a `gpu` node, its [GPU model](experiment-yaml.md#gpu-models), a name in `machine.accelerators`. Required when `machine.accelerators` has more than one. |
 | `switch_ids` | list of integers | The ids of all switch nodes. |
 | `links[].src`, `links[].dst` | integer | The ids of the two nodes that the link connects. |
 | `links[].kind` | string | `gpu-nvswitch` for a scale-up link. Another value is a label only. |
@@ -113,6 +114,8 @@ Simple.
 
 With `nccl_channels`, UltraSim chooses the algorithm and the protocol of each collective as the tuner of NCCL 2.27.3
 does, and [`collectives.csv`](output.md#files) records each choice. Without it, each collective runs as a ring.
+The tuner reads the `compute_capability` of the [GPU model](experiment-yaml.md#gpu-models), so the GPUs of the
+simulation must be of one GPU model that declares it.
 
 | Setting | Description | Default |
 | --- | --- | --- |
