@@ -251,9 +251,7 @@ def test_overlap_grad_reduce_refused_with_packed_micro_batches(tmp_path):
     from ultrasim.frontend.training.experiment import training_firing
 
     experiment = overlapped_experiment(tmp_path, 2)
-    engine, firing = training_firing(
-        experiment, tmp_path / "unused", True, None, None, eager_kernel_gap_ns=0.0
-    )
+    engine, firing = training_firing(experiment, tmp_path / "unused", True, None)
     packed = dataclasses.replace(firing.batch, envelopes=((Row(64, 0),),))
 
     with pytest.raises(NotImplementedError, match="overlap_grad_reduce"):

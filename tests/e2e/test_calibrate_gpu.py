@@ -10,7 +10,14 @@ lacks."""
 import json
 from pathlib import Path
 
-from tests.builders import experiment_yaml, machine_profile_dir, workload_file
+import ultrasim
+from tests.builders import (
+    experiment_yaml,
+    h20_accelerator,
+    machine_profile_dir,
+    tiny_hf_config,
+    workload_file,
+)
 from ultrasim import calibrate
 from ultrasim.cli import main
 from ultrasim.experiment import Experiment
@@ -252,3 +259,53 @@ def test_calibrate_command_adds_missing_cuda_terms(tmp_path):
     # a third command finds every term it reads
     assert main([*arguments, str(path)]) == 0
     assert cuda_terms.read_text(encoding="utf-8") == both
+
+
+def test_calibrate_rank_measures_own_gpu_model(tmp_path):
+    """Of a job on two GPU models, `rank=1` measures what rank 1's needs of the step recorded for
+    rank 0's, so a simulation then reads every time of rank 1's from the calibration."""
+    major, minor = list_host_cards()[0].compute_capability
+    machine = machine_profile_dir(
+        tmp_path / "machine",
+        gpu_count=2,
+        server_count=2,
+        leaf_switch=True,
+        accelerators={
+            "H20": {**h20_accelerator, "compute_capability": "9.0"},
+            "OTHER": {**h20_accelerator, "compute_capability": f"{major}.{minor}"},
+        },
+        gpu_types=["H20", "OTHER"],
+    )
+    sequences = [{"prompt_length": 64, "batch_size": 2}]
+    experiment = Experiment.from_dict(
+        {
+            "model": str(tiny_hf_config(tmp_path, "llama")),
+            "hardware": {"gpus": 2, "machine_profile": str(machine)},
+            "training": {
+                "engine": "megatron",
+                "gpus": [0, 1],
+                "options": {
+                    "tensor_model_parallel_size": 2,
+                    "pipeline_model_parallel_size": 1,
+                    "global_batch_size": 2,
+                    "micro_batch_size": 1,
+                },
+            },
+            "workload": {"file": str(workload_file(tmp_path, [{"sequences": sequences}]))},
+        }
+    )
+    out = tmp_path / "calibration"
+
+    calibrate.calibrate(experiment, out, rank=1)
+
+    assert [path.name for path in (out / "operators").iterdir()] == ["other"]
+    declared = experiment.to_dict()
+    declared["hardware"]["calibrations"] = [str(out)]
+    calibrated = Experiment.from_dict(declared)
+    metrics = ultrasim.simulate(calibrated, out=tmp_path / "out").metrics
+    assert set(metrics["devices"]["OTHER"]["label_to_time_fraction"]) <= {
+        "measured",
+        "interpolated",
+    }
+    # the default calibration holds the H20
+    assert metrics["calibrated"] is True

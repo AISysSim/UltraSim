@@ -15,6 +15,7 @@ import pytest
 from tests.builders import (
     calibration_directory,
     experiment_yaml,
+    h20_accelerator,
     machine_profile_dir,
     serving_mapping,
     write_profiling_run,
@@ -22,6 +23,7 @@ from tests.builders import (
 from tests.fakes import FakeCalibration
 from ultrasim.calibrate import (
     add_cuda_term_rows,
+    calibrate,
     calibrate_cuda_terms,
     closure_units,
     format_points_above_efficiency_one,
@@ -285,6 +287,20 @@ def test_measured_types_follow_engine_drivers():
     assert select_measured_types(torchtitan, None) == ("gpu",)
     with pytest.raises(ValueError, match="no driver for torchtitan"):
         select_measured_types(torchtitan, "cpu")
+
+
+def test_calibrate_rejects_serving_several_gpu_models(tmp_path):
+    machine = machine_profile_dir(
+        tmp_path,
+        accelerators={"H20": h20_accelerator, "H100": h20_accelerator},
+        gpu_types=["H20", "H100"],
+    )
+    declared = serving_mapping([{"role": "both", "gpus": [0]}, {"role": "both", "gpus": [1]}])
+    declared["hardware"]["machine_profile"] = str(machine)
+
+    with pytest.raises(ValueError, match="several GPU models"):
+        calibrate(Experiment.from_dict(declared), tmp_path / "out", rank=1)
+    assert not (tmp_path / "out").exists()
 
 
 @pytest.fixture

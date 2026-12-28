@@ -33,10 +33,13 @@ class Traces:
     """How the durations were priced: `calibrated`, `unmeasured_points` and
     `label_to_time_fraction`."""
     memory: dict = field(default_factory=dict)
-    """The memory metrics of the traced rank (`ultrasim.frontend.memory.report_memory`); `{}` from
-    disk: a trace file holds no memory."""
+    """The memory metrics of a rank of rank 0's GPU model
+    (`ultrasim.frontend.memory.report_memory`); `{}` from disk: a trace file holds no memory."""
     memory_section: str = ""
     """The `breakdown.md` of that memory by holder; empty from disk."""
+    devices: dict = field(default_factory=dict)
+    """What each GPU model of the ranks computes and holds, by its name
+    (`ultrasim.frontend.task.report_device`); `{}` from disk: a trace file names no GPU model."""
     raised: bool = False
     """Whether the `ultrasim.trace` block raised."""
 
@@ -69,7 +72,8 @@ class Traces:
 def run_resolved(traces: Traces, out: Path, launcher, flows: bool = False) -> Result:
     """`out/metrics.json`: the timeline of the program `launcher` (`simulate(workload, config)`)
     executes, its report, rank 0's compute and collectives and the traces' `memory` and `pricing`,
-    the memory by holder in `out/breakdown.md`; with
+    and their `devices` where they hold any; the memory by holder and the table of the GPU models
+    in `out/breakdown.md`; with
     `flows`, `out/flows.csv`, one row a flow (`write_flows`), and `out/links.csv`, one row a
     directed link (`write_links`); and where NCCL's tuner chose a
     collective's algorithm, `out/collectives.csv`, one row a choice (`write_collectives`)."""
@@ -78,6 +82,7 @@ def run_resolved(traces: Traces, out: Path, launcher, flows: bool = False) -> Re
     from .lowering.program import SimProgram
     from .simulation.report import (
         SimReport,
+        format_device_section,
         timeline_report,
         write_collectives,
         write_flows,
@@ -97,6 +102,8 @@ def run_resolved(traces: Traces, out: Path, launcher, flows: bool = False) -> Re
         **traces.memory,
         **traces.pricing,
     }
+    if traces.devices:
+        metrics["devices"] = traces.devices
     tuned = traces.config.nccl_channels is not None
     if flows or tuned:
         program = SimProgram.compile(traces.workload, traces.config)
@@ -107,5 +114,7 @@ def run_resolved(traces: Traces, out: Path, launcher, flows: bool = False) -> Re
             write_collectives(program.tuner_choices.tolist(), out / "collectives.csv")
     (out / "metrics.json").write_text(json.dumps(metrics, indent=1) + "\n", encoding="utf-8")
     if traces.memory_section:
-        (out / "breakdown.md").write_text(traces.memory_section, encoding="utf-8")
+        (out / "breakdown.md").write_text(
+            traces.memory_section + format_device_section(traces.devices), encoding="utf-8"
+        )
     return Result.from_path(out)

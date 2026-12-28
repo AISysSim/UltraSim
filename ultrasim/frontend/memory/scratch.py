@@ -10,7 +10,12 @@ import numbers
 from collections.abc import Callable
 
 from ultrasim.frontend.compute_modeling.pricer import Pricer
-from ultrasim.frontend.compute_modeling.pricing import OpCall, OpCallPricer, format_op_call_key
+from ultrasim.frontend.compute_modeling.pricing import (
+    WORKSPACE_POINT,
+    OpCall,
+    OpCallPricer,
+    format_op_call_key,
+)
 from ultrasim.frontend.operator_cost import build_operation_op_calls
 
 from . import MemoryHolder, PeakMemory
@@ -106,7 +111,7 @@ def _calculate_kernel_peak(
             if held.total_bytes + call_bytes > peak.total_bytes + scratch_bytes:
                 peak, scratch_bytes = held, call_bytes
     if workspace_bytes is None and gemm_passes:
-        unmeasured_points.add(("workspace_bytes", "", "scratch_bytes"))
+        unmeasured_points.add(WORKSPACE_POINT)
     added = {
         MemoryHolder.OTHER: (workspace_bytes or 0) * len(gemm_passes),
         MemoryHolder.KERNEL_SCRATCH: scratch_bytes,

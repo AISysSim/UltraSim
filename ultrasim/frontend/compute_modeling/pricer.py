@@ -25,10 +25,11 @@ class Pricer(Protocol):
     - `find_scratch_bytes`, in bytes: asked about each operation `price` is asked about. The machine
       still adds the recorded tensors and the process's memory beyond its tensors.
 
-    After the traced block ends, each method is called once for each operation it is asked about, in
-    the order of the recording. Which operations launch a GPU kernel is the GPU pricing's rule: a
-    view, a contiguous copy, a collective, a wait and a host sync launch none and take 0 ns on the
-    device, also on a device where a copy takes time.
+    After the traced block ends, where a rank is on the device, each method is called once for each
+    operation it is asked about, in the order of the recording, however many ranks are on it. Which
+    operations launch a GPU kernel is the GPU pricing's rule: a view, a contiguous copy, a
+    collective, a wait and a host sync launch none and take 0 ns on the device, also on a device
+    where a copy takes time.
 
     Where one host call launches several operations (an op's `host_span_end`), `price_host` is
     asked about the first alone, which stands for the call.

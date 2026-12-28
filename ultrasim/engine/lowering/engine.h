@@ -202,13 +202,19 @@ enum NcclCpuVendor {
 constexpr int64_t NCCL_FUNCTION_COUNT = 5;
 
 // The machine facts the tuner reads: the block's two and the machine document's
-// two.
+// two; and, set for each collective in turn (`apply_tuner`), the range of its
+// communicator's compute capabilities.
 struct NcclTuner {
   bool declared = false;
   int64_t channels = 0;
   double bw_intra_gbps = 0;
-  int64_t compute_capability =
-      0;  // of the ranks' GPU model in the machine document, 9.0 -> 90
+  // Each rank's, of its GPU model in the machine document, 9.0 -> 90; 0 where
+  // the GPU model declares none.
+  std::vector<int64_t> rank_compute_capabilities;
+  // NCCL's `minCompCap` and `maxCompCap`, the lowest and the highest value over
+  // the communicator's ranks (`src/init.cc`); 0 without a declared tuner.
+  int64_t min_compute_capability = 0;
+  int64_t max_compute_capability = 0;
   // One ring step's wire latency through the fabric (two hops of the GPU-switch
   // link's wire delay), which the engine charges itself: the ring rows it takes
   // from the tables are hwLat[NVLINK][Ring] less this.
@@ -237,6 +243,9 @@ struct NcclTuner {
   // function's bit k its algorithm or protocol k in NCCL's order.
   int64_t algorithm_enable[NCCL_FUNCTION_COUNT] = {};
   int64_t protocol_enable[NCCL_FUNCTION_COUNT] = {};
+  // Whether NCCL_PROTO sets a function's protocols; where it does not, NCCL's
+  // own default decides LL128.
+  bool is_protocol_set[NCCL_FUNCTION_COUNT] = {};
 };
 
 // Whether SimAI reduces on this ring step, which is `processed` in

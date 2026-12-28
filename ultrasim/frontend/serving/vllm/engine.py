@@ -297,9 +297,9 @@ class VllmEngine:
         self.config_path.write_text(
             json.dumps(sim_config(experiment, profile, tensor_parallel)), encoding="utf-8"
         )
-        gpu_model = profile.get_rank_gpu_model(experiment.rank_gpus)
-        runs = profile.list_profiling_runs(gpu_model)
-        accelerator = profile.accelerator(gpu_model)
+        self.gpu_model = profile.get_rank_gpu_model(experiment.rank_gpus)
+        runs = profile.list_profiling_runs(self.gpu_model)
+        accelerator = profile.accelerator(self.gpu_model)
         traced_arguments = trace_arguments(args, sampling, serving)
 
         # A model of its own for the memory profile and the coverage traces. Under
@@ -349,7 +349,7 @@ class VllmEngine:
         self.batch_tables = work
         self.moe_hot = None
         self.routing_draw = serving.routing_draw
-        self.host_profile = profile.host_profile(gpu_model)
+        self.host_profile = profile.host_profile(self.gpu_model)
         step_pricer.host_profile = self.host_profile
         self.costs: dict[tuple[int, vllm_step.StepShape], StepTiming] = {}
         # the vLLM model `trace` traces on: the probe under `enable_symbolic_tracing`, else none

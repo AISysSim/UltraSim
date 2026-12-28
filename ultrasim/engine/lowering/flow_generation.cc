@@ -381,11 +381,33 @@ bool lower_direct_flows(Lowering& out,
 
 // Each collective's tuner, the only place a realization request is resolved and
 // a call is priced from a table; every choice is recorded in `tuner_choices`.
-bool apply_tuner(Lowering& out, const NcclTuner& tuner,
+// The tuner reads the compute capabilities of the collective's own ranks.
+bool apply_tuner(Lowering& out, const NcclTuner& machine_tuner,
                  const CollectiveTable& vllm_table,
                  const std::vector<int64_t>& rank_servers,
                  std::vector<CollectiveDeclaration>& collectives) {
+  NcclTuner tuner = machine_tuner;
   for (CollectiveDeclaration& declaration : collectives) {
+    if (tuner.declared) {
+      const auto [min_rank, max_rank] = std::minmax_element(
+          declaration.participants.begin(), declaration.participants.end(),
+          [&](int64_t left, int64_t right) {
+            return tuner.rank_compute_capabilities[static_cast<size_t>(left)] <
+                   tuner.rank_compute_capabilities[static_cast<size_t>(right)];
+          });
+      tuner.min_compute_capability =
+          tuner.rank_compute_capabilities[static_cast<size_t>(*min_rank)];
+      tuner.max_compute_capability =
+          tuner.rank_compute_capabilities[static_cast<size_t>(*max_rank)];
+      if (tuner.min_compute_capability == 0) {
+        return out.refuse(
+            RAISE_PROGRAM_ERROR,
+            "collective '" + declaration.name +
+                "': the NCCL tuner reads compute_capability of each rank's GPU "
+                "model in the machine document's accelerators; rank " +
+                std::to_string(*min_rank) + "'s declares none");
+      }
+    }
     const std::string refused =
         declaration.realization == REALIZATION_VLLM
             ? vllm_tune(tuner, vllm_table, rank_servers, declaration,

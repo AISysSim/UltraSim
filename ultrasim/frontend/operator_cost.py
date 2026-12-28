@@ -7,7 +7,9 @@ no profiled point prices is estimated (`OpCallPricer.price`), a host row the pro
 (`HostProfile.row_ns`, `highest_issue_ns`).
 
     charged = cost(recording.operations, pricer, host, "kernel_only")
-    op_graph = recording.op_graph(list(charged.device_ns), list(charged.host_ns), {})
+    op_graph = recording.op_graph(
+        [charged.device_ns] * recording.world_size, [charged.host_ns] * recording.world_size, {}
+    )
 """
 
 from __future__ import annotations

@@ -100,7 +100,9 @@ required:
 | `graph_kernel_gap_ns` | The gap before each GPU kernel that a CUDA graph starts, in nanoseconds. |
 | `eager_kernel_gap_ns` | The gap before each GPU kernel, memset or memcpy outside a CUDA graph, in nanoseconds. |
 
-The GPUs that one training experiment, one serving experiment or one [`ultrasim.trace`](python.md) uses must be of
+A training experiment and an [`ultrasim.trace`](python.md) can use GPUs of several GPU models. Each rank then has the
+times of the GPU model of its `gpu` node, and [`devices`](output.md#gpu-models) reports each GPU model. The framework
+chooses its operations for the GPU model of rank 0, and all ranks run them. The GPUs of a serving experiment must be of
 one GPU model. The machine can have others.
 
 ### `hardware` of a chakra_et experiment

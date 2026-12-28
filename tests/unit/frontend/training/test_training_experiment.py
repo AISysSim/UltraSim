@@ -5,6 +5,7 @@
 the FLOPs, operator times and launch counts a Megatron firing reports."""
 
 import dataclasses
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,16 +15,18 @@ from ultrasim.frontend.host_cost import HostProfile, Phase, Term
 from ultrasim.frontend.task import TaskResult, issue_launch
 from ultrasim.frontend.training.batch import Batch, equal_rows
 from ultrasim.frontend.training.experiment import (
-    busiest_server_ranks,
     calculate_utilization,
     format_operator_section,
+    list_busiest_servers,
     mini_batch_chain,
     option,
     task_result,
 )
 from ultrasim.frontend.training.megatron.engine import (
+    MegatronDevice,
     MegatronEngine,
     count_flops,
+    firing_cost,
     merged_reports,
     sum_operator_ms,
     tally_launches,
@@ -44,33 +47,55 @@ def test_training_option_default_and_declared():
     assert option({}, "x", fields) == 7
 
 
-def test_busiest_server_ranks_two_servers(tmp_path):
+def test_list_busiest_servers_keeps_ties(tmp_path):
     config = builders.sim_config_file(tmp_path, 16, server_count=2)
 
-    assert busiest_server_ranks(config, 12) == 8
-    assert busiest_server_ranks(config, 4) == 4
+    assert list_busiest_servers(config, 12) == [list(range(8))]
+    assert list_busiest_servers(config, 4) == [[0, 1, 2, 3]]
+    assert list_busiest_servers(config, 16) == [list(range(8)), list(range(8, 16))]
+
+
+def build_device(gpu_model: str, host_profile=None, unmeasured_points=()) -> MegatronDevice:
+    """A device whose pricer has priced `unmeasured_points` with no measurement."""
+    op_call_pricer = SimpleNamespace(unmeasured_points=set(unmeasured_points))
+    pricer = SimpleNamespace(op_call_pricer=op_call_pricer)
+    return MegatronDevice(gpu_model, pricer, host_profile, 0.0)
 
 
 def test_task_result_uses_launch_counts():
     report = {
         "sim_calls": (builders.sim_call(uses=7), builders.sim_call(finish_ns=2_000, uses=7)),
         "engine_launches": ((1, 0.001), (5, 0.002)),
-        "pricer": None,
-        "micro_batch_label_to_ms": {"measured": 6.0, "fallback_efficiency": 1.5},
-        "mini_batch_label_to_ms": {"measured": 0.5},
+        "micro_batch_gpu_model_to_label_to_ms": {
+            "H20": {"measured": 6.0, "fallback_efficiency": 1.5},
+            "H100": {"interpolated": 3.0},
+        },
+        "mini_batch_gpu_model_to_label_to_ms": {
+            "H20": {"measured": 0.5},
+            "H100": {"interpolated": 0.25},
+        },
         "micro_batch_hardware_flops": 0,
         "micro_batch_model_flops": 0,
         "micro_batch_operator_to_ms": {},
         "mini_batch_operator_to_ms": {},
     }
 
-    result = task_result(report, (), None, 2)
+    point = ("aten.mm", "[1]", "kernel_only")
+    h20, h100 = build_device("H20"), build_device("H100", unmeasured_points=[point])
+
+    result = task_result(report, (), (h20, h100, h20), 2)
 
     assert [call.uses for call in result.sim_calls] == [1, 5]
     assert [call.finish_ns for call in result.sim_calls] == [1_000, 2_000]
     # the micro-batches' priced ms as the report weighs them, each mini-batch scope once a
     # mini-batch
-    assert result.label_to_ms == {"measured": 7.0, "fallback_efficiency": 1.5}
+    pricings = result.gpu_model_to_pricing
+    assert {name: pricing.label_to_ms for name, pricing in pricings.items()} == {
+        "H20": {"measured": 7.0, "fallback_efficiency": 1.5},
+        "H100": {"interpolated": 3.5},
+    }
+    assert next(iter(pricings)) == "H20"
+    assert pricings["H100"].unmeasured_points == {point}
 
 
 def test_count_flops_skips_recomputed():
@@ -110,9 +135,8 @@ def build_utilization_report(
     return {
         "sim_calls": (builders.sim_call(),),
         "engine_launches": ((launch_count, 0.001),),
-        "pricer": None,
-        "micro_batch_label_to_ms": {},
-        "mini_batch_label_to_ms": {},
+        "micro_batch_gpu_model_to_label_to_ms": {"H20": {"measured": launch_count}},
+        "mini_batch_gpu_model_to_label_to_ms": {"H20": {}},
         "micro_batch_hardware_flops": hardware_flops,
         "micro_batch_model_flops": model_flops,
         "micro_batch_operator_to_ms": operator_to_ms,
@@ -132,6 +156,7 @@ def test_merged_reports_sums_utilization():
 
     assert merged["micro_batch_hardware_flops"] == 1_050
     assert merged["micro_batch_model_flops"] == 840
+    assert merged["micro_batch_gpu_model_to_label_to_ms"] == {"H20": {"measured": 6}}
     assert merged["micro_batch_operator_to_ms"] == {
         "aten::mm": 6.25,
         "aten::add": 1.0,
@@ -142,7 +167,7 @@ def test_merged_reports_sums_utilization():
 
 
 def test_task_result_carries_utilization():
-    result = task_result(merged_reports(list(utilization_reports)), (), None, 3)
+    result = task_result(merged_reports(list(utilization_reports)), (), (build_device("H20"),), 3)
 
     # the micro-batches' ms as reported, the closing parts' three times
     assert result.operator_to_ms == {
@@ -157,14 +182,28 @@ def test_task_result_carries_utilization():
 def test_calculate_utilization_scales_by_ranks():
     # one phase of 2 s on 4 ranks at a peak of 1,000 FLOPs a second: 8,000 FLOPs at the peak
     phases = (Phase("step", "gpu", (Term("engine", "simulated", 1, 2.0),)),)
-    result = TaskResult(phases, (), None, None, {}, rank_hardware_flops=500, rank_model_flops=400)
+    result = TaskResult(phases, (), {}, rank_hardware_flops=500, rank_model_flops=400)
 
-    assert calculate_utilization(result, 4, 1_000.0) == {
+    assert calculate_utilization(result, [1_000.0] * 4) == {
         "model_flops": 1_600,
         "hardware_flops": 2_000,
         "peak_flops_per_s": 1_000.0,
         "mfu": 0.2,
         "hfu": 0.25,
+    }
+
+
+def test_calculate_utilization_adds_rank_peaks():
+    # 100 model FLOPs on each of two ranks in 2 s, at peaks of 100 and 300 FLOPs a second
+    phases = (Phase("step", "gpu", (Term("engine", "simulated", 1, 2.0),)),)
+    result = TaskResult(phases, (), {}, rank_hardware_flops=200, rank_model_flops=100)
+
+    assert calculate_utilization(result, [100.0, 300.0]) == {
+        "model_flops": 200,
+        "hardware_flops": 400,
+        "peak_flops_per_s": 100.0,
+        "mfu": 0.25,
+        "hfu": 0.5,
     }
 
 
@@ -261,9 +300,12 @@ def record_nothing(*_):
     """The engine's record step; the chain never traces."""
 
 
-def create_chain_engine(tmp_path, **parallelism) -> MegatronEngine:
+def create_chain_engine(tmp_path, rank_devices=None, **parallelism) -> MegatronEngine:
     """A training engine of four ranks at data parallel 4, two optimizer steps, its optimizer on
-    the GPU, at `parallelism`'s extra settings; it only traces."""
+    the GPU, at `parallelism`'s extra settings; its ranks are on `rank_devices`, else on one device
+    of `create_chain_profile`."""
+    if rank_devices is None:
+        rank_devices = (build_device("H20", create_chain_profile(tmp_path)),) * 4
     return MegatronEngine(
         {"config": {}},
         {
@@ -281,6 +323,7 @@ def create_chain_engine(tmp_path, **parallelism) -> MegatronEngine:
         0.0,
         "train",
         record_nothing,
+        rank_devices=rank_devices,
     )
 
 
@@ -296,9 +339,7 @@ def create_chain_profile(tmp_path) -> HostProfile:
 
 
 def test_mini_batch_chain_launches_each_part_once_a_mini_batch(tmp_path):
-    phases = mini_batch_chain(
-        chain_report, create_chain_engine(tmp_path), chain_batch, create_chain_profile(tmp_path)
-    )
+    phases = mini_batch_chain(chain_report, create_chain_engine(tmp_path), chain_batch)
 
     # prepare issues 1,024 bf16 elements of buckets a mini-batch, 2 mini-batches at 1 ns a byte
     assert {phase.name: phase.seconds for phase in phases} == pytest.approx(
@@ -313,14 +354,15 @@ def test_mini_batch_chain_launches_each_part_once_a_mini_batch(tmp_path):
 
 
 def test_mini_batch_chain_reads_offload_terms_when_offloaded(tmp_path):
-    engine, profile = create_chain_engine(tmp_path), create_chain_profile(tmp_path)
+    engine = create_chain_engine(tmp_path)
+    profile = engine.rank_devices[0].host_profile
 
     # this profile holds none of the terms of an offloaded step at four ranks
-    mini_batch_chain(chain_report, engine, chain_batch, profile)
+    mini_batch_chain(chain_report, engine, chain_batch)
     assert profile.unmeasured == set()
 
     offloaded = dataclasses.replace(engine, optimizer_offload_fraction=1.0)
-    mini_batch_chain(chain_report, offloaded, chain_batch, profile)
+    mini_batch_chain(chain_report, offloaded, chain_batch)
     assert profile.unmeasured == {
         "cuda numa_capacity rank_pages",
         "cuda concurrent_copy d2h_pinned_4_gpus",
@@ -332,7 +374,7 @@ def test_mini_batch_chain_reads_offload_terms_when_offloaded(tmp_path):
 def test_mini_batch_chain_issues_no_bucket_under_overlap_grad_reduce(tmp_path):
     engine = create_chain_engine(tmp_path, overlap_grad_reduce=True)
 
-    phases = mini_batch_chain(chain_report, engine, chain_batch, create_chain_profile(tmp_path))
+    phases = mini_batch_chain(chain_report, engine, chain_batch)
 
     # the closing micro-batch's launches issue the buckets with their own host time
     assert "prepare" not in {phase.name for phase in phases}
@@ -343,14 +385,14 @@ def test_mini_batch_chain_rejects_missing_part(tmp_path, part):
     engine = create_chain_engine(tmp_path)
 
     with pytest.raises(KeyError, match=part):
-        mini_batch_chain(report_without(part), engine, chain_batch, create_chain_profile(tmp_path))
+        mini_batch_chain(report_without(part), engine, chain_batch)
 
 
 def test_mini_batch_chain_forward_only_needs_no_parts(tmp_path):
     engine = dataclasses.replace(create_chain_engine(tmp_path), train=False)
     report = {**chain_report, "mini_batch": {}}
 
-    phases = mini_batch_chain(report, engine, chain_batch, create_chain_profile(tmp_path))
+    phases = mini_batch_chain(report, engine, chain_batch)
 
     # four micro-batch launches of 2 us each, no mini-batch
     assert {phase.name: phase.seconds for phase in phases} == pytest.approx(
@@ -363,12 +405,61 @@ def test_mini_batch_chain_host_step_keeps_gpu_part(tmp_path):
         create_chain_engine(tmp_path), optimizer_offload_fraction=1.0
     )
 
-    phases = mini_batch_chain(
-        chain_report, host_stepped, chain_batch, create_chain_profile(tmp_path)
-    )
+    phases = mini_batch_chain(chain_report, host_stepped, chain_batch)
 
     # the host steps the whole shard; the gradient norm and the parameter all-gather stay on the
     # GPU: 2 mini-batches x 7 us
     assert {phase.name: phase.seconds for phase in phases}["gpu_optimizer_step"] == pytest.approx(
         14e-6
     )
+
+
+def create_offload_profile(directory, copy_ns: float, adam_ns: float, back_ns: float):
+    """A host profile of an offloaded step of four ranks on one server, each term its ns a count."""
+    directory.mkdir()
+    ranks_and_ns = [
+        ("concurrent_copy", "d2h_pinned_4_gpus", "byte", copy_ns, "measured"),
+        ("offloaded_step", "cpu_adam_step_4_ranks", "element", adam_ns, "measured"),
+        ("offloaded_step", "h2d_pageable_under_adam_4_ranks", "byte", back_ns, "measured"),
+        ("numa_capacity", "rank_pages", "byte", 1, "measured"),
+    ]
+    category_rows = [("launch", "megatron", "byte", 1)]
+    return HostProfile(*builders.host_tables(directory, category_rows, cuda_rows=ranks_and_ns))
+
+
+def test_mini_batch_chain_takes_slowest_gpu_model(tmp_path):
+    h20 = build_device("H20", create_offload_profile(tmp_path / "h20", 3, 7, 2))
+    h100 = build_device("H100", create_offload_profile(tmp_path / "h100", 7, 3, 5))
+    engine = create_chain_engine(tmp_path, (h20, h100, h20, h20))
+    engine = dataclasses.replace(engine, optimizer_offload_fraction=1.0)
+
+    phases = mini_batch_chain(chain_report, engine, chain_batch)
+
+    # a rank's shard is 1,000 / 4 = 250 elements, 1,000 bytes, twice; the slower GPU model of each
+    # phase is not the same one
+    name_to_seconds = {phase.name: phase.seconds for phase in phases}
+    assert name_to_seconds["gradient_copy"] == pytest.approx(2_000 * 7e-9)
+    assert name_to_seconds["cpu_adam"] == pytest.approx(500 * 7e-9)
+    assert name_to_seconds["parameter_copy"] == pytest.approx(2_000 * 5e-9)
+
+
+def test_trace_key_holds_compute_capability(tmp_path):
+    engine = create_chain_engine(tmp_path)
+    rows = chain_batch.groups()[0][0]
+    ampere, hopper = (
+        dataclasses.replace(engine, compute_capability=capability)
+        for capability in ((8, 0), (9, 0))
+    )
+
+    assert ampere.trace_key(rows) != hopper.trace_key(rows)
+    # an engine that only traces, a calibration's, reads the trace a simulation wrote
+    tracing_only = dataclasses.replace(hopper, rank_devices=())
+    assert tracing_only.trace_key(rows) == hopper.trace_key(rows)
+
+
+def test_firing_cost_rejects_no_device(tmp_path):
+    engine = create_chain_engine(tmp_path, ())
+    traced = SimpleNamespace(workload=None)
+
+    with pytest.raises(ValueError, match="rank_devices"):
+        firing_cost(traced, engine, (1,), None, None)

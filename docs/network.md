@@ -115,8 +115,9 @@ Simple.
 
 With `nccl_channels`, UltraSim chooses the algorithm and the protocol of each collective as the tuner of NCCL 2.27.3
 does, and [`collectives.csv`](output.md#files) records each choice. Without it, each collective runs as a ring.
-The tuner reads the `compute_capability` of the [GPU model](experiment-yaml.md#gpu-models), so the GPUs of the
-simulation must be of one GPU model that declares it.
+The tuner reads the `compute_capability` of the [GPU model](experiment-yaml.md#gpu-models) of each rank in the
+collective, so those GPU models must declare it. When the values differ, the tuner uses the lowest and does not choose
+LL128, as NCCL does. To let it choose LL128, set the protocols of the collective with `NCCL_PROTO` in `nccl_env`.
 
 | Setting | Description | Default |
 | --- | --- | --- |

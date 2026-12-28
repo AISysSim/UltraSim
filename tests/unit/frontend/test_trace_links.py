@@ -26,7 +26,8 @@ def wait(launch_id: int) -> tracing.Operation:
 
 
 def op_graph_of(operations: list[tracing.Operation]):
-    return tracing.Trace(2, operations).op_graph([0] * len(operations), [0] * len(operations), {})
+    no_ns = [[0] * len(operations)] * 2
+    return tracing.Trace(2, operations).op_graph(no_ns, no_ns, {})
 
 
 def test_trace_links_a_wait_to_its_launch():

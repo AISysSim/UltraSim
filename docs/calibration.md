@@ -115,13 +115,19 @@ name.
 
 ## A machine with several GPU models
 
-The GPUs of one experiment are of [one GPU model](experiment-yaml.md#gpu-models). Run the command with an experiment on
-each GPU model, and give the same `--out`:
+The ranks of a training experiment can be on [several GPU models](experiment-yaml.md#gpu-models). Run the command once
+for each GPU model, with a rank on it in `--rank`, and give the same `--out`. In this example, rank 0 is on an H100
+and rank 1 is on an H20:
 
 ```bash
-ultrasim calibrate --type gpu --input on_h20.yaml --out calibrations/my-machine
-ultrasim calibrate --type gpu --input on_h100.yaml --out calibrations/my-machine
+ultrasim calibrate --type gpu --input training.yaml --rank 0 --out calibrations/my-machine
+ultrasim calibrate --type gpu --input training.yaml --rank 1 --out calibrations/my-machine
 ```
+
+Each command measures the same operations: those that the experiment records for the GPU model of rank 0. After a
+change of the GPU model of rank 0, run the commands again. They measure only what is missing.
+
+A serving experiment is on one GPU model. Run the command with one experiment for each GPU model.
 
 The calibration holds a directory for each GPU model, with the name in lower case:
 
