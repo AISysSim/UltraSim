@@ -7,8 +7,10 @@ a simulation's table lacks; the types and the CUDA terms a command measures, and
 host it measures on."""
 
 import dataclasses
+import subprocess
 import sys
-from types import ModuleType
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -27,6 +29,7 @@ from ultrasim.calibrate import (
     calibrate_cuda_terms,
     closure_units,
     format_points_above_efficiency_one,
+    host,
     list_cuda_terms,
     merge_profile_rows,
     open_calibration_run,
@@ -466,6 +469,32 @@ def test_training_driver_needs_gpu_per_rank():
     check_driver_runs(experiment, 16)
     with pytest.raises(ValueError, match="runs 16 processes .* sees 8 GPUs"):
         check_driver_runs(experiment, 8)
+
+
+def test_host_calibrations_at_once_keep_own_spans(tmp_path, monkeypatch):
+    experiment = Experiment.from_dict(serving_mapping([{"role": "both", "gpus": [0]}]))
+    out = tmp_path / "calibration"
+    span_files = []
+
+    def run_engine(_command, env, check):
+        assert check
+        spans = Path(env["HOST_SPANS_DIR"])
+        own_file = spans / f"spans.{len(span_files)}.jsonl"
+        own_file.touch()
+        span_files.append(own_file)
+        if len(span_files) == 1:
+            # a second calibration into the same directory, while the first one's engine runs
+            host(experiment, out)
+        assert list(spans.iterdir()) == [own_file]
+
+    benchmarks = SimpleNamespace(stdout=[], wait=lambda: 0)
+    monkeypatch.setattr(subprocess, "Popen", lambda *_args, **_options: benchmarks)
+    monkeypatch.setattr(subprocess, "run", run_engine)
+
+    host(experiment, out)
+
+    assert len(span_files) == 2
+    assert list(out.iterdir()) == []
 
 
 @pytest.mark.parametrize("arguments", [["--type", "cuda"], ["--type", "gpu"]])

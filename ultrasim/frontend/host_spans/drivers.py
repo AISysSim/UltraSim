@@ -69,8 +69,7 @@ def check_driver_runs(experiment, visible_gpu_count: int) -> None:
 
 def _hooked(command: list[str], out: Path) -> Path:
     spans = out / "spans"
-    shutil.rmtree(spans, ignore_errors=True)
-    spans.mkdir(parents=True)
+    spans.mkdir()
     paths = [str(Path(__file__).parent), os.environ.get("PYTHONPATH", "")]
     env = dict(
         os.environ,

@@ -623,8 +623,9 @@ def host(experiment, out: Path) -> int:
     hooks, its closure on the public targets as rows (`closure_units`) merged after the
     benchmarks' and checked and printed by `print_profile`; when every check passes, the rows of a
     target with a host category go into the category table `out/host_costs.csv`
-    (`category_rows`, `merge_profile_rows`). An unexited span is refused
-    (`closure.UnexitedSpanError`)."""
+    (`category_rows`, `merge_profile_rows`). The execution's files go in a temporary
+    directory of its own, so calibrations into one `out` at once each read their own spans. An
+    unexited span is refused (`closure.UnexitedSpanError`)."""
     from .frontend.host_spans import closure, drivers, targets
     from .frontend.host_spans.profile_print import print_profile
 
@@ -632,8 +633,10 @@ def host(experiment, out: Path) -> int:
     driver = drivers.ENGINE_TO_DRIVER[_get_section(experiment).engine]
     out.mkdir(parents=True, exist_ok=True)
     machine = machine_benchmarks()
-    spans_dir = driver(experiment, out)
-    calibration = closure.read(spans_dir)
+    with tempfile.TemporaryDirectory(prefix="ultrasim-calibrate-") as work:
+        spans_dir = driver(experiment, Path(work))
+        calibration = closure.read(spans_dir)
+        empty_ns = sorted(empty_span_ns(spans_dir))
     roles = (*engine_roles, (drivers.trainer_role, "train_host"))
     rows = [row[:5] for row in closure_units(calibration, targets.targets, roles, count_units)]
     units = merged_units([("machine", machine), (section, rows)])
@@ -641,7 +644,6 @@ def host(experiment, out: Path) -> int:
         (engine, mechanism, role_resource(role, roles), spread)
         for (engine, mechanism, role), spread in sorted(calibration.spreads.items())
     ]
-    empty_ns = sorted(empty_span_ns(spans_dir))
     overhead = (
         len(calibration.spans),
         empty_ns[len(empty_ns) // 2] if empty_ns else 0,
