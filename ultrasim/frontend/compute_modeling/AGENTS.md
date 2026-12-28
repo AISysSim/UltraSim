@@ -100,10 +100,11 @@ never times compute, and the tables never time communication.
   calibration would never end.
 
 - **The built-in GPU pricing prices a call by lookup, then on its token line, else by its op's
-  efficiency model.** `ultrasim.trace` takes a `Pricer` in place of the built-in GPU pricing
-  (search for `class Pricer`). A token-level op call's shape is fixed by the experiment up to its
-  step's token count (the sampler's request count): its key writes each such size as an expression
-  of that count, and its points are one line over it. A call between two points of its line reads
+  efficiency model.** A machine profile takes a `Pricer` of a device in place of the built-in GPU
+  pricing of an `ultrasim.trace` (search for `class Pricer`). A token-level op call's shape is
+  fixed by the experiment up to its step's token count (the sampler's request count): its key
+  writes each such size as an expression of that count, and its points are one line over it. A
+  call between two points of its line reads
   the time linear between them, labelled `interpolated`: no point measured it and no efficiency
   model estimated it, so it is neither `measured` nor an unmeasured point. An attention call's
   time depends on each request's (query, KV) lengths, which no finite table holds. Its op's own

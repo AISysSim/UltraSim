@@ -46,9 +46,14 @@ from __future__ import annotations
 
 import copy
 import json
+from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .paths import data_dir
+
+if TYPE_CHECKING:
+    from .frontend.compute_modeling.pricer import Pricer
 
 non_torch_keys = (
     "nccl_connect_bytes",
@@ -73,9 +78,9 @@ calibrate_hint = (
     "this experiment into a calibration; name it in hardware.calibrations"
 )
 CALLER_PRICER_HINT = (
-    "this simulation is uncalibrated: no calibration holds a run of its GPU. Its operation times "
-    "come from the pricer passed to ultrasim.trace; the scratch bytes of its GPU kernels are "
-    "unmeasured and count 0"
+    "this simulation is uncalibrated: no calibration holds a run of its GPU. Its operation times, "
+    "the host's time to issue each operation and to wait for the device, and its scratch bytes "
+    "come from the pricer given in pricers of MachineProfile.from_path"
 )
 
 
@@ -199,12 +204,23 @@ class MachineProfile:
     """A machine's datasheet directory (`machine.json`) with the calibration directories measured
     on it. Read one with `from_path`; pass it to `ultrasim.trace` as `machine`."""
 
-    def __init__(self, path: Path, declared: dict, calibrations=()) -> None:
+    def __init__(
+        self,
+        path: Path,
+        declared: dict,
+        calibrations=(),
+        pricers: Mapping[str, Pricer] | None = None,
+    ) -> None:
         """`declared`: the datasheet `path`/machine.json; `calibrations`: the calibration
-        directories, a file read from the first that holds it. Raises `ValueError` for a datasheet
-        that holds a memory unit (a unit is measured, so a calibration holds it), that holds a
-        kernel gap outside its GPU model's entry or no `machine.accelerators`, and as
-        `check_accelerators_form` and `build_gpu_to_model` do."""
+        directories, a file read from the first that holds it; `pricers`: the caller's pricer of
+        each device that has one, by its name in `machine.accelerators`. Raises `ValueError` for a
+        datasheet that holds a memory unit (a unit is measured, so a calibration holds it), that
+        holds a kernel gap outside its GPU model's entry or no `machine.accelerators`, as
+        `check_accelerators_form` and `build_gpu_to_model` do, and for a name of `pricers` that
+        `machine.accelerators` lacks; `TypeError` for a pricer that lacks a method
+        (`check_pricer`)."""
+        from .frontend.compute_modeling.pricer import check_pricer
+
         self.path = path
         """The profile directory."""
         self.declared = declared
@@ -227,6 +243,17 @@ class MachineProfile:
             build_gpu_to_model(declared["machine"])
         except ValueError as error:
             raise ValueError(f"{path}/machine.json: {error}") from error
+        self.pricers = dict(pricers or {})
+        """The caller's pricers, by GPU model."""
+        accelerators = declared["machine"]["accelerators"]
+        unknown = [gpu_model for gpu_model in self.pricers if gpu_model not in accelerators]
+        if unknown:
+            raise ValueError(
+                f"pricers names {unknown}, which machine.accelerators of {path}/machine.json does "
+                f"not hold: it holds {list(accelerators)}"
+            )
+        for gpu_model, pricer in self.pricers.items():
+            check_pricer(gpu_model, pricer)
         units_path = self.calibrated("non_torch_units.json")
         units = json.loads(units_path.read_text(encoding="utf-8")) if units_path else {}
         self.nccl_connect_bytes = None
@@ -283,13 +310,17 @@ class MachineProfile:
         return None
 
     @classmethod
-    def from_path(cls, path, calibrations=()) -> MachineProfile:
+    def from_path(
+        cls, path, calibrations=(), pricers: Mapping[str, Pricer] | None = None
+    ) -> MachineProfile:
         """The machine profile of the directory `path` (it holds `machine.json`), with
         `calibrations`, the directories of points measured on it, read before the default
-        calibration. Raises `ValueError` as the constructor does."""
+        calibration, and `pricers`, a mapping from a device's name in `machine.accelerators` to the
+        `ultrasim.Pricer` that prices it in an `ultrasim.trace`, in place of the built-in GPU
+        pricing. Raises `ValueError` and `TypeError` as the constructor does."""
         path = Path(path)
         declared = json.loads((path / "machine.json").read_text(encoding="utf-8"))
-        return cls(path, declared, calibrations)
+        return cls(path, declared, calibrations, pricers)
 
     def config(self) -> dict:
         """The machine's part of an `ultrasim.config.v1` config."""
@@ -415,6 +446,16 @@ class MachineProfile:
         return HostProfile.load(
             self.calibrated("host_costs.csv"), self.calibrated("cuda_terms.csv")
         )
+
+    def build_pricer(self, gpu_model: str, host_profile) -> Pricer:
+        """The pricer of `gpu_model` for one recording: the caller's object where `pricers` names
+        it, else a new `GpuPricer`, which adds up the times of the one recording, on the profiling
+        runs of `gpu_model` and the recording's `host_profile` (`host_profile`)."""
+        from .frontend.operator_cost import GpuPricer, build_recording_pricer
+
+        if gpu_model in self.pricers:
+            return self.pricers[gpu_model]
+        return GpuPricer(build_recording_pricer(self, gpu_model), host_profile)
 
     def non_torch_units(self) -> tuple[MachineProfile, bool]:
         """The profile whose memory units price the serving engine's non-torch term, and whether
