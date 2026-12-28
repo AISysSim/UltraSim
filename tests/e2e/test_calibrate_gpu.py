@@ -3,16 +3,19 @@
 
 """`ultrasim calibrate --type gpu` on a serving instance (real vLLM, each call replayed on this
 host's GPU), the H20's shipped profiling table read beside it: each command writes one new
-run of the calibration for what the GPU's profiling table lacks, and changes no earlier run."""
+run of the calibration for what the GPU's profiling table lacks, and changes no earlier run; the
+command adds the CUDA terms that the experiment's simulation reads and the GPU model's file
+lacks."""
 
 import json
 from pathlib import Path
 
-from tests.builders import machine_profile_dir, workload_file
+from tests.builders import experiment_yaml, machine_profile_dir, workload_file
 from ultrasim import calibrate
+from ultrasim.cli import main
 from ultrasim.experiment import Experiment
-from ultrasim.frontend.compute_capability import read_host_compute_capability
 from ultrasim.frontend.compute_modeling.pricing import ProfilingTable, list_calibration_runs
+from ultrasim.frontend.host_cards import list_host_cards
 from ultrasim.machine_profile import MachineProfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -78,11 +81,12 @@ def _read_points(runs) -> set:
     }
 
 
-def _build_machine(tmp_path) -> Path:
-    major, minor = read_host_compute_capability()
+def _build_machine(tmp_path, server_count: int = 1) -> Path:
+    major, minor = list_host_cards()[0].compute_capability
     return machine_profile_dir(
         tmp_path / "machine",
         gpu_count=GPU_COUNT,
+        server_count=server_count,
         roce_switch=True,
         compute_capability=f"{major}.{minor}",
     )
@@ -179,3 +183,72 @@ def test_calibrate_gpu_fits_tensor_parallel_token_lines(tmp_path):
     assert {call.key_template for call in directory_to_calls.get("aten.copy_", [])} == {
         f'["copy_.default",[{copy},{copy}],[]]'
     }
+
+
+def test_calibrate_command_leaves_out_unread_cuda_terms(tmp_path, capfd):
+    machine = _build_machine(tmp_path, server_count=GPU_COUNT)
+    experiment = _build_experiment(tmp_path, machine, 4096, {"cudagraph_capture_sizes": [8, 4096]})
+    path = experiment_yaml(tmp_path, experiment.to_dict())
+    out = tmp_path / "calibration"
+
+    assert main(["calibrate", "--type", "gpu", "--input", str(path), "--out", str(out)]) == 0
+
+    # a serving simulation reads no CUDA term
+    assert not list(out.rglob("cuda_terms.csv"))
+    printed = capfd.readouterr().out
+    # the command names the GPU model and each card it uses, by the driver's name
+    assert f"GPU MODEL H20 on card 0 {list_host_cards()[0].name}\n" in printed
+    assert "LEFT OUT CUDA terms of H20: launch_floor, graph_launch, sync, " in printed
+
+
+def _write_training_experiment(tmp_path, machine, options: dict) -> Path:
+    """Llama 3.2 1B under Megatron on the first card of each of `machine`'s servers, with
+    `options` beside the least a training step needs."""
+    sequences = [{"prompt_length": 1024, "response_length": 0}] * GPU_COUNT
+    experiment = Experiment.from_dict(
+        {
+            "model": str(LLAMA),
+            "hardware": {"gpus": GPU_COUNT, "machine_profile": str(machine)},
+            "training": {
+                "engine": "megatron",
+                "gpus": list(range(GPU_COUNT)),
+                "options": {
+                    "tensor_model_parallel_size": 1,
+                    "pipeline_model_parallel_size": 1,
+                    "global_batch_size": GPU_COUNT,
+                    "micro_batch_size": 1,
+                    **options,
+                },
+            },
+            "workload": {"file": str(workload_file(tmp_path, [{"sequences": sequences}]))},
+        }
+    )
+    return experiment_yaml(tmp_path, experiment.to_dict())
+
+
+def _read_terms(rows: str) -> set[str]:
+    return {line.split(",")[0] for line in rows.splitlines()}
+
+
+def test_calibrate_command_adds_missing_cuda_terms(tmp_path):
+    # one card a server: the terms of an offloaded optimizer step take 68 GiB of host memory for
+    # each card that they are measured on, and every card of rank 0's server is
+    machine = _build_machine(tmp_path, server_count=GPU_COUNT)
+    out = tmp_path / "calibration"
+    arguments = ["calibrate", "--type", "gpu", "--out", str(out), "--input"]
+    cuda_terms = out / "operators" / "h20" / "cuda_terms.csv"
+
+    assert main([*arguments, str(_write_training_experiment(tmp_path, machine, {}))]) == 0
+    first = cuda_terms.read_text(encoding="utf-8")
+    assert _read_terms(first) == {"term", "sync", "nccl_enqueue"}
+
+    offloaded = {"optimizer_cpu_offload": True, "optimizer_offload_fraction": 1.0}
+    path = _write_training_experiment(tmp_path, machine, offloaded)
+    assert main([*arguments, str(path)]) == 0
+    both = cuda_terms.read_text(encoding="utf-8")
+    assert both.startswith(first)
+    assert _read_terms(both[len(first) :]) == {"copy", "offloaded_step"}
+
+    # a third command finds every term it reads
+    assert main([*arguments, str(path)]) == 0
+    assert cuda_terms.read_text(encoding="utf-8") == both

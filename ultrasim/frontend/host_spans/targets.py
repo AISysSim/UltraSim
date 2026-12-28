@@ -33,10 +33,27 @@ def bucket_bytes(self, *args, **kwargs) -> int:
 
 
 def main_param_bytes(self, *args, **kwargs) -> int:
-    """The fp32 main-parameter shard bytes of a `DistributedOptimizer`, or of every optimizer a
-    `ChainedOptimizer` holds."""
-    optimizers = getattr(self, "chained_optimizers", [self])
-    return sum(tensor_bytes(optimizer.shard_fp32_from_float16_groups) for optimizer in optimizers)
+    """The fp32 main-parameter shard bytes a `DistributedOptimizer` holds. A precision-aware
+    optimizer holds the main parameters itself and leaves None in the shard's place: Megatron then
+    copies no gradient to it and no parameter from it, so such a shard counts no byte."""
+    return sum(
+        tensor_bytes([shard for shard in group if shard is not None])
+        for group in self.shard_fp32_from_float16_groups
+    )
+
+
+def normed_gradient_bytes(self, *args, **kwargs) -> int:
+    """The bytes of the gradient shards whose norm a `ChainedOptimizer` takes: those of the fp32
+    main parameters, or, where a precision-aware optimizer holds these (`main_param_bytes`), the
+    model gradient's own shards (Megatron's `decoupled_grad`)."""
+    return sum(
+        tensor_bytes(model_shard.decoupled_grad if main_shard is None else main_shard)
+        for optimizer in self.chained_optimizers
+        for model_group, main_group in zip(
+            optimizer.shard_float16_groups, optimizer.shard_fp32_from_float16_groups, strict=True
+        )
+        for model_shard, main_shard in zip(model_group, main_group, strict=True)
+    )
 
 
 def param_group_bytes(self, *args, **kwargs) -> int:
@@ -196,7 +213,7 @@ targets = (
         "megatron.core.optimizer.optimizer:ChainedOptimizer.get_grad_norm",
         "megatron",
         "grad_norm",
-        main_param_bytes,
+        normed_gradient_bytes,
     ),
     Target(
         "megatron.core.optimizer.clip_grads:clip_grad_by_total_norm_fp32",

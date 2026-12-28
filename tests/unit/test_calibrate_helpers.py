@@ -3,19 +3,38 @@
 
 """The calibrate helpers: profile rows merged by key, closure terms placed on their resource, a
 GPU profiling run written whole as a new run of the calibration, and the rounds that profile what
-a simulation's table lacks."""
+a simulation's table lacks; the types and the CUDA terms a command measures, and the cards of the
+host it measures on."""
+
+import dataclasses
+import sys
+from types import ModuleType
 
 import pytest
 
-from tests.builders import machine_profile_dir, write_profiling_run
+from tests.builders import (
+    calibration_directory,
+    experiment_yaml,
+    machine_profile_dir,
+    serving_mapping,
+    write_profiling_run,
+)
 from tests.fakes import FakeCalibration
 from ultrasim.calibrate import (
+    add_cuda_term_rows,
+    calibrate_cuda_terms,
     closure_units,
     format_points_above_efficiency_one,
+    list_cuda_terms,
     merge_profile_rows,
     open_calibration_run,
     profile_missing_op_calls,
+    read_cuda_term_keys,
+    select_measured_types,
+    select_missing_cuda_terms,
 )
+from ultrasim.cli import main
+from ultrasim.experiment import Experiment
 from ultrasim.frontend.compute_modeling.pricing import (
     ProfiledOpCall,
     list_calibration_runs,
@@ -23,7 +42,9 @@ from ultrasim.frontend.compute_modeling.pricing import (
     write_profiled_op_calls,
 )
 from ultrasim.frontend.compute_modeling.profiler import UnprofiledOpCall
+from ultrasim.frontend.host_cards import HostCard, build_card_environment, select_measured_cards
 from ultrasim.frontend.host_spans.closure import Terms
+from ultrasim.frontend.host_spans.drivers import check_driver_runs
 from ultrasim.machine_profile import MachineProfile
 
 pytestmark = pytest.mark.cpu_only
@@ -40,6 +61,21 @@ def test_profile_rows_merge_by_key(tmp_path):
     assert profile.read_text() == (
         "category,framework,unit,value\nc1,vllm,call,9.0\nc2,vllm,call,7.0\nc3,vllm,call,1.0\n"
     )
+
+
+def test_no_profile_row_writes_no_table(tmp_path, capsys):
+    absent, held = tmp_path / "absent.csv", tmp_path / "held.csv"
+    merge_profile_rows(held, [("c1", "vllm", "call", 5.0)])
+    capsys.readouterr()
+
+    for profile in (absent, held):
+        merge_profile_rows(profile, [])
+
+    assert not absent.exists()
+    assert held.read_text() == "category,framework,unit,value\nc1,vllm,call,5.0\n"
+    printed = capsys.readouterr().out
+    assert f"WROTE no row to {absent}" in printed
+    assert f"WROTE no row to {held}" in printed
 
 
 def test_closure_units_place_rows_on_resource():
@@ -178,3 +214,253 @@ def test_profiling_rounds_keep_points_past_unreplayable_call():
 
     assert missing == [unreplayable]
     assert measurable in profiled
+
+
+_HOST_CARDS = [
+    HostCard(0, "Server Edition", "GPU-a", (12, 0)),
+    HostCard(1, "Server Edition", "GPU-b", (12, 0)),
+    HostCard(2, "Workstation Edition", "GPU-c", (12, 0)),
+]
+_EVERY_UUID = {"GPU-a", "GPU-b", "GPU-c"}
+
+
+def test_card_environment_names_cards_in_bus_order():
+    # CUDA numbers a process's devices in the order of the variable, once it is told the bus order
+    assert build_card_environment([0, 2]) == {
+        "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
+        "CUDA_VISIBLE_DEVICES": "0,2",
+    }
+
+
+@pytest.mark.parametrize(
+    ("visible_uuids", "local_indices", "expected"),
+    [
+        (_EVERY_UUID, [2, 0], ["GPU-a", "GPU-c"]),
+        # a server of eight, on a host of three
+        (_EVERY_UUID, [0, 1, 2, 3, 4, 5, 6, 7], ["GPU-a", "GPU-b", "GPU-c"]),
+        (_EVERY_UUID, [2, 3], ["GPU-c"]),
+        ({"GPU-b", "GPU-c"}, [0, 1], ["GPU-b"]),
+    ],
+)
+def test_measured_cards_are_held_and_visible(visible_uuids, local_indices, expected):
+    cards = select_measured_cards(_HOST_CARDS, visible_uuids, local_indices)
+
+    assert [card.uuid for card in cards] == expected
+
+
+def test_measured_cards_rejects_host_without_any():
+    with pytest.raises(ValueError, match=r"local_index \[3, 4\], and this host has 3 cards"):
+        select_measured_cards(_HOST_CARDS, _EVERY_UUID, [4, 3])
+
+
+def test_measured_cards_rejects_all_hidden():
+    with pytest.raises(ValueError, match=r"CUDA_VISIBLE_DEVICES hides cards \[0, 1\]"):
+        select_measured_cards(_HOST_CARDS, {"GPU-c"}, [0, 1])
+
+
+def _training_experiment(
+    engine: str, gpu_count: int = 1, options: dict | None = None
+) -> Experiment:
+    return Experiment.from_dict(
+        {
+            "model": "tiny_model",
+            "hardware": {"gpus": gpu_count},
+            "training": {
+                "engine": engine,
+                "gpus": list(range(gpu_count)),
+                **({"options": options} if options else {}),
+            },
+            "workload": {"file": "workload.json"},
+        }
+    )
+
+
+def test_measured_types_follow_engine_drivers():
+    megatron, torchtitan = _training_experiment("megatron"), _training_experiment("torchtitan")
+    serving = Experiment.from_dict(serving_mapping([{"role": "both", "gpus": [0]}]))
+
+    assert select_measured_types(megatron, None) == ("gpu", "cpu")
+    assert select_measured_types(serving, None) == ("gpu", "cpu")
+    assert select_measured_types(serving, "cpu") == ("cpu",)
+    assert select_measured_types(torchtitan, None) == ("gpu",)
+    with pytest.raises(ValueError, match="no driver for torchtitan"):
+        select_measured_types(torchtitan, "cpu")
+
+
+@pytest.fixture
+def megatron_configs(monkeypatch):
+    """megatron-core's three config modules, each class with the fields' defaults of its own that
+    the offloaded optimizer reads."""
+
+    @dataclasses.dataclass
+    class OptimizerConfig:
+        optimizer_cpu_offload: bool = False
+        optimizer_offload_fraction: float = 0.0
+
+    @dataclasses.dataclass
+    class EmptyConfig:
+        pass
+
+    for name in ("", ".core", ".core.distributed", ".core.optimizer", ".core.transformer"):
+        monkeypatch.setitem(sys.modules, f"megatron{name}", ModuleType(f"megatron{name}"))
+    for path, class_name, config in (
+        (
+            "distributed.distributed_data_parallel_config",
+            "DistributedDataParallelConfig",
+            EmptyConfig,
+        ),
+        ("optimizer.optimizer_config", "OptimizerConfig", OptimizerConfig),
+        ("transformer.transformer_config", "TransformerConfig", EmptyConfig),
+    ):
+        module = ModuleType(f"megatron.core.{path}")
+        setattr(module, class_name, config)
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+
+
+_OFFLOADED = {"optimizer_cpu_offload": True, "optimizer_offload_fraction": 1.0}
+
+
+@pytest.mark.parametrize(
+    ("options", "server_count", "expected"),
+    [
+        ({}, 1, ("sync", "nccl_enqueue")),
+        # megatron-core offloads a share of 0 until the fraction is given
+        ({"optimizer_cpu_offload": True}, 1, ("sync", "nccl_enqueue")),
+        (_OFFLOADED, 1, ("sync", "nccl_enqueue", "concurrent_copy", "offloaded_step")),
+        # one rank a server copies alone
+        (_OFFLOADED, 2, ("sync", "nccl_enqueue", "copy", "offloaded_step")),
+    ],
+)
+def test_cuda_terms_follow_optimizer_offload(
+    tmp_path, megatron_configs, options, server_count, expected
+):
+    machine = machine_profile_dir(
+        tmp_path, gpu_count=2, server_count=server_count, roce_switch=True
+    )
+    experiment = _training_experiment("megatron", gpu_count=2, options=options)
+
+    assert list_cuda_terms(experiment, MachineProfile.from_path(machine)) == expected
+
+
+def test_cuda_terms_follow_framework(tmp_path):
+    profile = MachineProfile.from_path(machine_profile_dir(tmp_path))
+    serving = Experiment.from_dict(serving_mapping([{"role": "both", "gpus": [0]}]))
+
+    assert list_cuda_terms(serving, profile) == ()
+    assert list_cuda_terms(_training_experiment("torchtitan"), profile) == ("sync", "nccl_enqueue")
+
+
+_CUDA_HEADER = "term,variant,unit,value,source\n"
+# a value the writer would not spell this way, a recorded row, and no line end after the last row
+_HELD_CUDA_ROWS = (
+    "sync,item,call,9.50,measured\n"
+    'numa_capacity,rank_pages,byte,255550554112.0,"measured run, node 0"'
+)
+
+
+def test_cuda_term_rows_keep_held_rows(tmp_path):
+    path = calibration_directory(
+        tmp_path, "own", {"operators/h20/cuda_terms.csv": _CUDA_HEADER + _HELD_CUDA_ROWS}
+    ) / ("operators/h20/cuda_terms.csv")
+
+    add_cuda_term_rows(
+        path,
+        [("sync", "event", "call", 4.0, "measured"), ("sync", "item", "call", 7.0, "measured")],
+    )
+
+    assert path.read_text(encoding="utf-8") == (
+        f"{_CUDA_HEADER}{_HELD_CUDA_ROWS}\nsync,event,call,4.0,measured\n"
+    )
+    assert [each.name for each in path.parent.iterdir()] == ["cuda_terms.csv"]
+
+
+def test_cuda_term_rows_start_table(tmp_path):
+    path = tmp_path / "operators" / "h20" / "cuda_terms.csv"
+
+    add_cuda_term_rows(path, [("sync", "item", "call", 7.0, "measured")])
+
+    assert path.read_text(encoding="utf-8") == f"{_CUDA_HEADER}sync,item,call,7.0,measured\n"
+
+
+def test_missing_cuda_terms_lack_variant(tmp_path):
+    path = tmp_path / "cuda_terms.csv"
+    rows = "copy,h2d_pinned,byte,1,measured\nlaunch_floor,kernel,kernel,1,measured\n"
+    path.write_text(_CUDA_HEADER + rows, encoding="utf-8")
+
+    # `copy` has four variants and the table one of them
+    missing = select_missing_cuda_terms(
+        ("launch_floor", "copy", "graph_launch"), read_cuda_term_keys(path)
+    )
+
+    assert missing == ("copy", "graph_launch")
+
+
+def test_calibrate_reports_unmeasured_cuda_terms(tmp_path, capsys):
+    rows = f"{_HELD_CUDA_ROWS}\ngraph_launch,graph,graph,1,measured\n"
+    out = calibration_directory(
+        tmp_path, "own", {"operators/h20/cuda_terms.csv": _CUDA_HEADER + rows}
+    )
+
+    # the one term read is held, so nothing runs on a card
+    calibrate_cuda_terms(out, "H20", [], ("graph_launch",))
+
+    kept, left_out = capsys.readouterr().out.splitlines()
+    assert kept.startswith("KEPT CUDA terms of H20: sync, numa_capacity, graph_launch;")
+    assert left_out.startswith(
+        "LEFT OUT CUDA terms of H20: launch_floor, copy, concurrent_copy, offloaded_step, "
+        "memory_release, memory_map, ipc_collect, ipc_export, nccl_enqueue, nccl_comm_init;"
+    )
+    assert (out / "operators/h20/cuda_terms.csv").read_text(encoding="utf-8") == (
+        _CUDA_HEADER + rows
+    )
+
+
+_FOUR_RANKS = {"tensor_parallel_size": 4}
+
+
+@pytest.mark.parametrize(
+    ("instances", "options", "process_count"),
+    [
+        # one engine stands for every combined instance
+        ([{"role": "both", "gpus": [0]}, {"role": "both", "gpus": [1]}], None, 1),
+        ([{"role": "both", "gpus": [0, 1, 2, 3]}], _FOUR_RANKS, 4),
+        # one prefill and one decode engine stand for every such instance
+        (
+            [
+                {"role": "decode", "gpus": [8, 9, 10, 11]},
+                {"role": "decode", "gpus": [12, 13, 14, 15]},
+                {"role": "prefill", "gpus": [0, 1, 2, 3]},
+            ],
+            _FOUR_RANKS,
+            8,
+        ),
+    ],
+)
+def test_serving_driver_needs_gpu_per_process(instances, options, process_count):
+    experiment = Experiment.from_dict(serving_mapping(instances, options=options))
+
+    check_driver_runs(experiment, process_count)
+    with pytest.raises(ValueError, match=f"runs {process_count} processes .* sees "):
+        check_driver_runs(experiment, process_count - 1)
+
+
+def test_training_driver_needs_gpu_per_rank():
+    experiment = _training_experiment("megatron", gpu_count=16)
+
+    check_driver_runs(experiment, 16)
+    with pytest.raises(ValueError, match="runs 16 processes .* sees 8 GPUs"):
+        check_driver_runs(experiment, 8)
+
+
+@pytest.mark.parametrize("arguments", [["--type", "cuda"], ["--type", "gpu"]])
+def test_calibrate_command_rejects_arguments(tmp_path, arguments):
+    # `cuda` is no type; `gpu` reads an experiment
+    if "cuda" in arguments:
+        path = experiment_yaml(tmp_path, _training_experiment("megatron").to_dict())
+        arguments = [*arguments, "--input", str(path)]
+
+    with pytest.raises(SystemExit) as refused:
+        main(["calibrate", *arguments, "--out", str(tmp_path / "out")])
+
+    assert refused.value.code == 2
+    assert not (tmp_path / "out").exists()

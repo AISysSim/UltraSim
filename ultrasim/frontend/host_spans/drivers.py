@@ -30,6 +30,43 @@ served_requests = 16
 measured_steps = 2
 
 
+def count_gpu_processes(experiment) -> int:
+    """The processes the driver of `experiment` starts that each hold a GPU: a Megatron rank for
+    each training GPU, or the tensor-parallel ranks of each vLLM engine it runs, which is one engine
+    whatever the instance count, or a prefill and a decode engine."""
+    if experiment.training is not None:
+        return len(experiment.training.gpus)
+    engine_count = 2 if _is_disaggregated(experiment) else 1
+    return engine_count * _get_tensor_parallel_size(experiment)
+
+
+def _is_disaggregated(experiment) -> bool:
+    return any(instance.role == "decode" for instance in experiment.serving.instances)
+
+
+def _get_tensor_parallel_size(experiment) -> int:
+    # vLLM's own default for an option the experiment leaves unset
+    return experiment.serving.instance_options().get("tensor_parallel_size", 1)
+
+
+def check_driver_runs(experiment, visible_gpu_count: int) -> None:
+    """Raises `ValueError` for an experiment its driver does not execute on `visible_gpu_count`
+    GPUs: one with more GPU processes (`count_gpu_processes`), or Megatron's overlap_grad_reduce."""
+    training_section = experiment.training
+    if training_section is not None and training_section.options.get("overlap_grad_reduce", False):
+        raise ValueError(
+            "calibrate --type cpu does not execute overlap_grad_reduce: its driver builds "
+            "Megatron's DDP without it; give --type gpu to measure the GPU alone"
+        )
+    process_count = count_gpu_processes(experiment)
+    if process_count > visible_gpu_count:
+        raise ValueError(
+            f"calibrate --type cpu runs {process_count} processes of this experiment, each on a "
+            f"GPU of its own, and the command sees {visible_gpu_count} GPUs: run it on a server "
+            f"with {process_count}, or give --type gpu to measure the GPU alone"
+        )
+
+
 def _hooked(command: list[str], out: Path) -> Path:
     spans = out / "spans"
     shutil.rmtree(spans, ignore_errors=True)
@@ -63,8 +100,7 @@ def serving(experiment, out: Path) -> Path:
     """Run the Experiment's vLLM engine under the span hooks, its prefill and decode engines when it
     declares a decode instance (`_serve_disaggregated`); return the span directory."""
     (out / "experiment.yaml").write_text(experiment.to_yaml(), encoding="utf-8")
-    roles = {instance.role for instance in experiment.serving.instances}
-    mode = "serving_disaggregated" if "decode" in roles else "serving"
+    mode = "serving_disaggregated" if _is_disaggregated(experiment) else "serving"
     return _hooked([sys.executable, "-m", __name__, mode, str(out / "experiment.yaml")], out)
 
 
@@ -73,7 +109,7 @@ def training(experiment, out: Path) -> Path:
     then `measured_steps` Megatron steps, of the Experiment's parallelism and optimizer placement
     under the span hooks, one process a GPU; return the span directory."""
     (out / "experiment.yaml").write_text(experiment.to_yaml(), encoding="utf-8")
-    ranks = str(len(experiment.training.gpus))
+    ranks = str(count_gpu_processes(experiment))
     command = [
         sys.executable,
         "-m",
@@ -89,7 +125,8 @@ def training(experiment, out: Path) -> Path:
     return _hooked(command, out)
 
 
-drivers = {"serving": serving, "training": training}
+# The driver of each framework `ultrasim calibrate --type cpu` executes.
+ENGINE_TO_DRIVER = {"vllm": serving, "megatron": training}
 
 
 def _serve(experiment) -> None:
@@ -133,8 +170,9 @@ def _dummy_model(experiment) -> Path:
 
 
 def _serve_disaggregated(experiment) -> None:
-    """The workload's requests on a prefill and a decode engine of the Experiment's options and
-    instances, NixlConnector between them, each in a process of its own on its instance's GPUs:
+    """The workload's requests on one prefill and one decode engine of the Experiment's options,
+    whatever the count of its instances, NixlConnector between them, each in a process of its own on
+    the next `tensor_parallel_size` visible GPUs:
     the prefill engine samples each request's first token and hands its KV over, the decode engine
     reads it and decodes the rest. The first request goes alone, so the connectors' handshake is
     done before the rest, which are handed in the groups each prefill step completes. Only the
@@ -146,23 +184,24 @@ def _serve_disaggregated(experiment) -> None:
     context = multiprocessing.get_context("spawn")
     handed, warm, done = context.Queue(), context.Event(), context.Event()
     visible = os.environ.get("CUDA_VISIBLE_DEVICES")
-    devices = visible.split(",") if visible else None
+    rank_count = _get_tensor_parallel_size(experiment)
+    devices = visible.split(",") if visible else [str(gpu) for gpu in range(2 * rank_count)]
     hooks = os.environ.pop("HOST_SPANS_DIR")
     os.environ.setdefault("NIXL_BACKEND", nixl_backend)
     processes = []
-    for instance in sorted(experiment.serving.instances, key=lambda each: each.role != "prefill"):
+    for index, role in enumerate(("prefill", "decode")):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
-        gpus = [devices[gpu] if devices else str(gpu) for gpu in instance.gpus]
+        gpus = devices[index * rank_count : (index + 1) * rank_count]
         os.environ.update(
             CUDA_VISIBLE_DEVICES=",".join(gpus), VLLM_NIXL_SIDE_CHANNEL_PORT=str(port)
         )
-        if instance.role == "decode":
+        if role == "decode":
             os.environ["HOST_SPANS_DIR"] = hooks
         process = context.Process(
             target=_disaggregated_engine,
-            args=(experiment, model, instance.role, handed, (warm, done)),
+            args=(experiment, model, role, handed, (warm, done)),
         )
         process.start()
         processes.append(process)
@@ -273,7 +312,7 @@ def _train(experiment) -> None:
     multiprocessing.current_process().name = trainer_role
     torch.distributed.init_process_group("nccl")
     torch.cuda.set_device(int(os.environ["LOCAL_RANK"]))
-    options = _options_without_overlap(experiment)
+    options = experiment.training.options
     hf_config = json.loads(model_config(experiment.model).read_text(encoding="utf-8"))
     tensor_parallel = options.get("tensor_model_parallel_size", 1)
     # ModelParallelConfig.__post_init__'s rule, as the firing reads it
@@ -355,15 +394,6 @@ def _train(experiment) -> None:
         optimizer.step()
         _spans_line()
     torch.distributed.destroy_process_group()
-
-
-def _options_without_overlap(experiment) -> dict:
-    options = experiment.training.options
-    if options.get("overlap_grad_reduce", False):
-        raise NotImplementedError(
-            "overlap_grad_reduce in host calibration: the driver builds Megatron's DDP without it"
-        )
-    return options
 
 
 if __name__ == "__main__":

@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """The op-call profiler behind `ultrasim calibrate --type gpu`: each op call a simulation priced
-and the tables do not hold (`UnprofiledOpCallRecorder`) replayed on seeded tensors on the visible
-gpus (`build_op_call_replay`), one worker process a gpu, and merged into one run of the GPU's table,
-`operators/<gpu>/<run id>/`, under its key template (`build_key_templates`, `merge_profiled_rows`).
+and the tables do not hold (`UnprofiledOpCallRecorder`) replayed on seeded tensors on the
+given cards of the host (`build_op_call_replay`), one worker process a card, and merged into one run
+of the GPU's table, `operators/<gpu>/<run id>/`, under its key template (`build_key_templates`,
+`merge_profiled_rows`).
 
 A call is measured kernel-only (3 warmup calls, then 5 calls each in a profiler scope: the GPU
 kernels launched inside it, their count the same on every call or the call refused; the L2 flushed
@@ -34,6 +35,7 @@ import traceback
 from pathlib import Path
 
 from ultrasim.frontend.compute_modeling.pricing import GRAPH_MODE
+from ultrasim.frontend.host_cards import select_cards
 from ultrasim.paths import data_dir
 
 VLLM_SAMPLING = {
@@ -1362,18 +1364,6 @@ def measure_captured_graph_ms(
     return graph_call_ms(replays, len(calls))
 
 
-def _visible_gpus() -> list[str]:
-    """Each gpu a sweep runs a worker on, as `CUDA_VISIBLE_DEVICES` names it to that worker: the
-    variable's entries, or, when it is unset and so hides none, every device torch counts. An
-    empty value hides every device."""
-    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
-    if visible is None:
-        import torch
-
-        return [str(index) for index in range(torch.cuda.device_count())]
-    return [gpu for gpu in visible.split(",") if gpu]
-
-
 @dataclasses.dataclass(frozen=True)
 class UnprofiledOpCall:
     """A call a simulation prices that its profiling table does not hold: its op directory, its
@@ -2175,15 +2165,21 @@ def configure_replays(model: dict, scheduler_limits: dict) -> None:
 
 
 def _run_op_call_worker(
-    gpu: str, tasks, results, model: dict, scheduler_limits: dict, retry: dict | None = None
+    card_index: int,
+    tasks,
+    results,
+    model: dict,
+    scheduler_limits: dict,
+    retry: dict | None = None,
 ) -> None:
-    """A worker on `gpu`: each task of `tasks` measured (`measure_op_call`) and put on `results`,
-    `retry` first; its replays configured by `configure_replays`."""
-    os.environ["CUDA_VISIBLE_DEVICES"] = gpu
+    """A worker on the host's card `card_index`: each task of `tasks` measured
+    (`measure_op_call`) and put on `results`, `retry` first; its replays configured by
+    `configure_replays`."""
+    select_cards([card_index])
     configure_replays(model, scheduler_limits)
     import torch
 
-    print(f"WORKER gpu {gpu} DEVICE {torch.cuda.get_device_name()}", flush=True)
+    print(f"WORKER card {card_index} DEVICE {torch.cuda.get_device_name()}", flush=True)
     for task in itertools.chain([retry] if retry else [], iter(tasks.get, None)):
         try:
             result = measure_op_call(
@@ -2193,38 +2189,37 @@ def _run_op_call_worker(
             traceback.print_exc()
             result = {"error": f"{type(error).__name__}: {error}"[:300]}
             if "CUDA error" in str(error):
-                results.put((task, {**result, "context_lost": gpu}))
+                results.put((task, {**result, "context_lost": card_index}))
                 return
         results.put((task, result))
 
 
-def _start_op_call_worker(context, gpu: str, tasks, results, model, scheduler_limits, retry=None):
+def _start_op_call_worker(
+    context, card_index: int, tasks, results, model, scheduler_limits, retry=None
+):
     process = context.Process(
-        target=_run_op_call_worker, args=(gpu, tasks, results, model, scheduler_limits, retry)
+        target=_run_op_call_worker,
+        args=(card_index, tasks, results, model, scheduler_limits, retry),
     )
     process.start()
     return process
 
 
 def _measure_op_call_tasks(
-    tasks_to_run: list[dict], model: dict, scheduler_limits: dict
+    tasks_to_run: list[dict], model: dict, scheduler_limits: dict, card_indices: list[int]
 ) -> tuple[list, int]:
-    """`tasks_to_run` measured by one worker process a visible gpu (`_run_op_call_worker`): (the
-    rows that landed, how many tasks failed, were refused or were lost)."""
-    gpus = _visible_gpus()
-    if not gpus:
-        raise SystemExit(
-            "profiling needs a visible gpu, "
-            f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')!r}"
-        )
+    """`tasks_to_run` measured by one worker process a card of `card_indices`
+    (`_run_op_call_worker`): (the rows that landed, how many tasks failed, were refused or were
+    lost)."""
     context = multiprocessing.get_context("spawn")
     tasks, results = context.Queue(), context.Queue()
     for task in tasks_to_run:
         tasks.put(task)
-    for _ in gpus:
+    for _ in card_indices:
         tasks.put(None)
     processes = [
-        _start_op_call_worker(context, gpu, tasks, results, model, scheduler_limits) for gpu in gpus
+        _start_op_call_worker(context, card_index, tasks, results, model, scheduler_limits)
+        for card_index in card_indices
     ]
     rows = _collect_op_call_rows(
         context, tasks, results, processes, len(tasks_to_run), (model, scheduler_limits)
@@ -2238,7 +2233,7 @@ def _collect_op_call_rows(
     context, tasks, results, processes: list, total: int, worker_arguments: tuple
 ):
     """The (op directory, row) of each of `total` tasks that landed a row; a worker whose gpu
-    context is lost respawned on its gpu (with `worker_arguments`, the model and the scheduler
+    context is lost respawned on its card (with `worker_arguments`, the model and the scheduler
     limits), its task retried once."""
     rows, retried, done = [], set(), 0
     started = time.perf_counter()
@@ -2253,10 +2248,10 @@ def _collect_op_call_rows(
         if "context_lost" in result:
             retry = None if call in retried else task
             retried.add(call)
-            gpu = result["context_lost"]
-            print(f"RESPAWN {gpu} {call.key[:300]}: {result['error']}", flush=True)
+            card_index = result["context_lost"]
+            print(f"RESPAWN card {card_index} {call.key[:300]}: {result['error']}", flush=True)
             processes.append(
-                _start_op_call_worker(context, gpu, tasks, results, *worker_arguments, retry)
+                _start_op_call_worker(context, card_index, tasks, results, *worker_arguments, retry)
             )
             if retry:
                 continue
@@ -2317,11 +2312,15 @@ def merge_profiled_rows(rows: list[tuple[str, dict]], run: Path) -> None:
 
 
 def measure_op_calls(
-    calls: list[UnprofiledOpCall], runs: tuple[Path, ...], model: dict, scheduler_limits: dict
+    calls: list[UnprofiledOpCall],
+    runs: tuple[Path, ...],
+    model: dict,
+    scheduler_limits: dict,
+    card_indices: list[int],
 ) -> int:
-    """`calls` measured on the visible gpus and merged into the run `runs[0]`, each under its key
-    template (`UnprofiledOpCall.key_template`); the other runs, which with it are the profiling
-    table, are only read: first in `kernel_only` each call read in another mode than
+    """`calls` measured on the host's cards `card_indices` and merged into the run `runs[0]`,
+    each under its key template (`UnprofiledOpCall.key_template`); the other runs, which with it are
+    the profiling table, are only read: first in `kernel_only` each call read in another mode than
     `graph_replay`, then in `graph_replay` each call read there, an op directory's graphs in
     workers of their own, each at its `kernel_only` point's kernels; `model` and
     `scheduler_limits` (`get_scheduler_limits`) the config and the limits vLLM's layers are built
@@ -2335,7 +2334,7 @@ def measure_op_calls(
     ]
     failed_count = 0
     if eager:
-        rows, failed_count = _measure_op_call_tasks(eager, model, scheduler_limits)
+        rows, failed_count = _measure_op_call_tasks(eager, model, scheduler_limits, card_indices)
         merge_profiled_rows(rows, runs[0])
     table = ProfilingTable.from_run_directories(runs)
     directory_to_graphs = collections.defaultdict(list)
@@ -2355,7 +2354,7 @@ def measure_op_calls(
             }
         )
     for _, graph_tasks in sorted(directory_to_graphs.items()):
-        rows, failed = _measure_op_call_tasks(graph_tasks, model, scheduler_limits)
+        rows, failed = _measure_op_call_tasks(graph_tasks, model, scheduler_limits, card_indices)
         merge_profiled_rows(rows, runs[0])
         failed_count += failed
     return failed_count

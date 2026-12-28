@@ -1227,7 +1227,7 @@ class StepOpCallPricer:
         is_compiled = item.is_compiled and "inductor_kernel" in rows
         kind = "inductor_kernel" if is_compiled else item.op_directory
         key = ("launch", "vllm", f"{kind} call")
-        if not self.host_profile.calibrated or key not in self.host_profile.values:
+        if key not in self.host_profile.values:
             self.host_profile.unmeasured.add("host " + " ".join(key))
         if is_compiled:
             return rows["inductor_kernel"] * kernels

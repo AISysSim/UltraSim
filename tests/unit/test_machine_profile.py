@@ -1,9 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 UltraSim Team
 # SPDX-License-Identifier: Apache-2.0
 
-"""A machine profile: the first calibration holding a file serves it and every calibration's runs
-make the GPU's profiling table, each GPU node has the GPU model it names, a server composes and cuts
-into a config, memory units come from the default calibration when its own holds none."""
+"""A machine profile: the first calibration holding a file serves it, or a row of a host table, and
+every calibration's runs make the GPU's profiling table, each GPU node has the GPU model it names, a
+server composes and cuts into a config, memory units come from the default calibration when its own
+holds none."""
 
 import json
 
@@ -277,3 +278,170 @@ def test_machine_rejects_other_accelerator_form(tmp_path, change, field):
         MachineProfile.from_path(directory)
     # the message gives the form to write
     assert '"accelerators": {"<gpu_type>": {' in str(refusal.value)
+
+
+def _mixed_machine(tmp_path):
+    """Two servers of two cards: the H20s on server 0, the H100s on server 1."""
+    accelerators = {
+        "H20": h20_accelerator,
+        "H100": {**h20_accelerator, "peak_tflops_mm": 989},
+    }
+    return machine_profile_dir(
+        tmp_path,
+        gpu_count=4,
+        server_count=2,
+        accelerators=accelerators,
+        gpu_types=["H20", "H20", "H100", "H100"],
+    )
+
+
+def test_machine_profile_rejects_top_level_cuda_terms(tmp_path):
+    calibration = calibration_directory(tmp_path, "own", {"cuda_terms.csv": "x"})
+
+    with pytest.raises(ValueError) as refused:
+        MachineProfile.from_path(_mixed_machine(tmp_path), [calibration])
+
+    message = str(refused.value)
+    assert message.startswith(f"{calibration}/cuda_terms.csv: a calibration holds no CUDA terms at")
+    assert f"{calibration}/operators/h20/cuda_terms.csv" in message
+    assert f"{calibration}/operators/h100/cuda_terms.csv" in message
+
+
+def test_host_profile_reads_gpu_model_cuda_terms(tmp_path):
+    header = "term,variant,unit,value,source\n"
+    calibration = calibration_directory(
+        tmp_path,
+        "own",
+        {
+            "operators/h20/cuda_terms.csv": f"{header}sync,item,call,3.0,measured\n",
+            "operators/h100/cuda_terms.csv": f"{header}sync,item,call,7.0,measured\n",
+        },
+    )
+    profile = MachineProfile.from_path(_mixed_machine(tmp_path), [calibration])
+
+    assert profile.host_profile("H20").cuda_ns("sync", "item") == 3.0
+    assert profile.host_profile("H100").cuda_ns("sync", "item") == 7.0
+
+
+def test_host_profile_falls_back_per_gpu_model(tmp_path):
+    header = "term,variant,unit,value,source\n"
+    calibration = calibration_directory(
+        tmp_path,
+        "own",
+        {
+            "host_costs.csv": "category,framework,unit,value\nlaunch,megatron,aten.mm call,1.0\n",
+            "operators/h20/cuda_terms.csv": f"{header}sync,item,call,3.0,measured\n",
+        },
+    )
+    machine = _mixed_machine(tmp_path)
+    profile = MachineProfile.from_path(machine, [calibration])
+
+    h100, uncalibrated = (
+        each.host_profile("H100") for each in (profile, MachineProfile.from_path(machine))
+    )
+
+    assert h100.cuda_ns("sync", "item") == uncalibrated.cuda_ns("sync", "item")
+    assert h100.unmeasured == {"cuda sync item"}
+
+
+def test_host_profile_reads_first_calibration_holding_row(tmp_path):
+    cuda_header = "term,variant,unit,value,source\n"
+    host_header = "category,framework,unit,value\n"
+    first, second = (
+        calibration_directory(
+            tmp_path,
+            name,
+            {
+                "operators/h20/cuda_terms.csv": cuda_header + cuda_rows,
+                "host_costs.csv": host_header + host_rows,
+            },
+        )
+        for name, cuda_rows, host_rows in (
+            ("first", "sync,item,call,3.0,measured\n", "schedule,vllm,step,11.0\n"),
+            (
+                "second",
+                "sync,item,call,7.0,measured\nnccl_enqueue,all_reduce,call,5.0,measured\n",
+                "schedule,vllm,step,13.0\noptimizer_host,megatron,step,17.0\n",
+            ),
+        )
+    )
+    machine = machine_profile_dir(tmp_path)
+
+    profile = MachineProfile.from_path(machine, [first, second]).host_profile("H20")
+
+    assert profile.cuda_ns("sync", "item") == 3.0
+    assert profile.cuda_ns("nccl_enqueue", "all_reduce") == 5.0
+    assert profile.row_ns(("schedule", "vllm", "step")) == 11.0
+    assert profile.row_ns(("optimizer_host", "megatron", "step")) == 17.0
+    assert profile.unmeasured == set()
+    # the order listed decides, not the row count of a file
+    swapped = MachineProfile.from_path(machine, [second, first]).host_profile("H20")
+    assert swapped.cuda_ns("sync", "item") == 7.0
+
+
+def test_host_profile_missing_row_reads_default(tmp_path):
+    header = "term,variant,unit,value,source\n"
+    host_costs = "category,framework,unit,value\nlaunch,megatron,aten.mm call,1.0\n"
+    partial, absent = (
+        calibration_directory(tmp_path, name, {"host_costs.csv": host_costs, **files})
+        for name, files in {
+            "partial": {"operators/h20/cuda_terms.csv": f"{header}sync,item,call,3.0,measured\n"},
+            "absent": {},
+        }.items()
+    )
+    machine = machine_profile_dir(tmp_path)
+
+    with_partial, with_absent = (
+        MachineProfile.from_path(machine, [each]).host_profile("H20") for each in (partial, absent)
+    )
+
+    # a missing row reads what a missing table gives that row: the default calibration's, counted
+    for profile in (with_partial, with_absent):
+        assert profile.cuda_ns("offloaded_step", "cpu_adam_step_8_ranks") == 0.9077
+        assert profile.numa_rank_pages_bytes() == 255550554112.0
+        assert profile.unmeasured == {
+            "cuda offloaded_step cpu_adam_step_8_ranks",
+            "cuda numa_capacity rank_pages",
+        }
+        # the host's own row is measured, whichever CUDA terms the calibration holds
+        assert profile.row_ns(("launch", "megatron", "aten.mm call")) == 1.0
+        assert len(profile.unmeasured) == 2
+    assert with_partial.cuda_ns("sync", "item") == 3.0
+    assert with_absent.cuda_ns("sync", "item") == 9055.52
+    assert "cuda sync item" in with_absent.unmeasured
+    assert "cuda sync item" not in with_partial.unmeasured
+
+
+def test_rank_cards_follow_profile_nodes(tmp_path):
+    profile = MachineProfile.from_path(_mixed_machine(tmp_path))
+    gpus = (2, 0, 3, 1)
+
+    # rank 0 runs on node 2, the first card of server 1, and rank 1 on node 0, the first of server 0
+    assert profile.get_rank_cards(gpus, 0) == ("H100", [0, 1])
+    assert profile.get_rank_cards(gpus, 1) == ("H20", [0, 1])
+    with pytest.raises(ValueError, match="ranks 0 to 3"):
+        profile.get_rank_cards(gpus, 4)
+
+
+def test_rank_cards_on_mixed_server(tmp_path):
+    # one server: cards 0 and 2 are H20s, cards 1 and 3 H100s; a cut to node 3 keeps its own index
+    machine = machine_profile_dir(
+        tmp_path,
+        gpu_count=4,
+        accelerators={"H20": h20_accelerator, "H100": h20_accelerator},
+        gpu_types=["H20", "H100", "H20", "H100"],
+    )
+    profile = MachineProfile.from_path(machine)
+
+    assert profile.get_rank_cards((3,), 0) == ("H100", [1, 3])
+    assert profile.get_rank_cards((3, 0), 1) == ("H20", [0, 2])
+
+
+def test_rank_cards_reject_node_without_local_index(tmp_path):
+    machine = machine_profile_dir(tmp_path)
+    document = json.loads((machine / "machine.json").read_text(encoding="utf-8"))
+    del document["machine"]["topology"]["nodes"][1]["local_index"]
+    (machine / "machine.json").write_text(json.dumps(document), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="GPU node 1 has no local_index"):
+        MachineProfile.from_path(machine).get_rank_cards((0,), 0)

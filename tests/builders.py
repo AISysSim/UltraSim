@@ -1175,19 +1175,21 @@ def timed_sim_call(*, compute_s: float, collective_s: float, uses: int):
 def fake_calibration(data_directory: Path) -> None:
     """The files a recording reads from the default calibration, written into `data_directory`
     (`fake_data_dir`'s): `calibrations/h20-node` with an `aten.mm` launch row, one NCCL all-reduce
-    row and an `aten.mm` profiling table of four bf16 products (one at the floor, three an
-    efficiency model learns from), one kernel each in every mode, 1 GiB a training process holds
-    beyond PyTorch's bytes, and `machine_profiles/h20-node/machine.json` holding the H20's
-    datasheet. Prices a toy recording whatever it holds."""
+    row of the H20's CUDA terms and an `aten.mm` profiling table of four bf16 products (one at the
+    floor, three an efficiency model learns from), one kernel each in every mode, 1 GiB a training
+    process holds beyond PyTorch's bytes, and `machine_profiles/h20-node/machine.json` holding the
+    H20's datasheet. Prices a toy recording whatever it holds."""
     from ultrasim.frontend.compute_modeling.pricing import PROFILING_MODES, ProfiledOpCall
 
     calibration = Path(data_directory) / "calibrations" / "h20-node"
     calibration.mkdir(parents=True, exist_ok=True)
-    host_tables(
+    _, cuda_terms = host_tables(
         calibration,
         [("launch", "megatron", "aten.mm call", 1_000)],
         cuda_rows=[("nccl_enqueue", "all_reduce", "call", 5_000, "measured")],
     )
+    (calibration / "operators" / "h20").mkdir(parents=True, exist_ok=True)
+    cuda_terms.rename(calibration / "operators" / "h20" / "cuda_terms.csv")
     gemms = []
     for m, n, k, ms in [
         (1, 1, 1, 0.002),

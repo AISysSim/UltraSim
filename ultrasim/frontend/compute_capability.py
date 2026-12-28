@@ -12,12 +12,18 @@ for the frameworks before it imports them: some read it once, at import. A machi
 document that declares none (`MachineProfile.accelerator`), so no experiment is traced at the
 host's.
 
-A measurement executes kernels on the host's GPU, so it needs the host's capability to be the
-machine's (`check_host_compute_capability`).
+A measurement executes kernels on cards of the host, so it needs their capability to be that of the
+GPU model it measures (`check_card_compute_capability`).
 """
+
+from __future__ import annotations
 
 import importlib.util
 import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ultrasim.frontend.host_cards import HostCard
 
 _process_compute_capability: tuple[int, int] | None = None
 # each reader this module replaced, as (owner, name, the host's reader), for `restore_host_readers`
@@ -31,14 +37,6 @@ def parse_compute_capability(accelerator: dict | None) -> tuple[int, int] | None
         return None
     major, minor = str(accelerator["compute_capability"]).split(".")
     return int(major), int(minor)
-
-
-def read_host_compute_capability() -> tuple[int, int] | None:
-    """The compute capability of this host's first GPU, read from the driver; nothing where the
-    host has none."""
-    from ultrasim.engine.kernel.compile import read_physical_capability
-
-    return read_physical_capability()
 
 
 def set_compute_capability(
@@ -119,14 +117,16 @@ def restore_host_readers() -> None:
     _forget_transformer_engine_capability()
 
 
-def check_host_compute_capability(accelerator: dict) -> None:
-    """Refuses a measurement on a host whose GPU is not the machine's: its kernels are the host's,
-    and a framework's binary for one architecture does not load on another. A machine that
-    declares no capability is not checked."""
-    declared, host = parse_compute_capability(accelerator), read_host_compute_capability()
-    if declared is not None and host != declared:
-        found = "no GPU" if host is None else f"compute capability {host[0]}.{host[1]}"
-        raise ValueError(
-            f"a measurement executes on this host's GPU, which must be the machine's (compute "
-            f"capability {declared[0]}.{declared[1]}); this host has {found}"
-        )
+def check_card_compute_capability(accelerator: dict, cards: list[HostCard]) -> None:
+    """Refuses a measurement of the GPU model `accelerator` on `cards` of another compute
+    capability: the kernels measured are the cards', and a framework's binary for one architecture
+    does not load on another."""
+    declared = parse_compute_capability(accelerator)
+    for card in cards:
+        if card.compute_capability != declared:
+            major, minor = card.compute_capability
+            raise ValueError(
+                f"card {card.index} of this host, {card.name}, has compute capability "
+                f"{major}.{minor}, and the machine profile's GPU model has "
+                f"{accelerator['compute_capability']}: measure on a host of that GPU model"
+            )
