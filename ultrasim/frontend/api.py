@@ -23,14 +23,14 @@ def run_resolved(experiment: Experiment, out: Path, launcher) -> Result:
     """One resolved serving or training experiment run into `out`, its programs executed by
     `launcher`, its metrics holding `calibrated` and `unmeasured_points`;
     `warn_uncalibrated` prints a line first for each GPU model of its ranks that no calibration run
-    holds. Raises `ValueError` for a serving experiment on several GPU models."""
+    holds. Raises `ValueError` for a serving experiment on a machine of several GPU models."""
     from .compute_capability import parse_compute_capability, set_compute_capability
     from .serving.experiment import run_serving
     from .training.experiment import run_training
 
     profile = machine_profile(experiment)
     if experiment.serving is not None:
-        profile.get_rank_gpu_model(experiment.rank_gpus)
+        profile.get_rank_gpu_model(range(experiment.hardware.gpus))
     gpu_model_to_ranks = build_gpu_model_to_ranks(
         profile.list_rank_gpu_models(experiment.rank_gpus)
     )
@@ -58,14 +58,14 @@ def kernel_config(experiment: Experiment):
     """The config a resolved experiment's programs execute on less the `serving` section, which no
     cubin reads: the machine whole for serving, cut to `training.gpus` for training. Their cubin
     is built from it alone, so it is read here without a framework. Raises `ValueError` for a
-    serving experiment on several GPU models (`MachineProfile.get_rank_gpu_model`)."""
+    serving experiment on a machine of several GPU models (`MachineProfile.get_rank_gpu_model`)."""
     from ultrasim.engine.config.sim_config import SimConfig, config_format
 
     profile = machine_profile(experiment)
     if experiment.serving is None:
         declared = profile.sim_config(experiment.training.gpus)
     else:
-        profile.get_rank_gpu_model(experiment.rank_gpus)
+        profile.get_rank_gpu_model(range(experiment.hardware.gpus))
         declared = {"format": config_format, **profile.config()}
     return SimConfig.from_dict(declared, profile.path / "machine.json")
 
