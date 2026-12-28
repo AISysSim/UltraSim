@@ -5,8 +5,6 @@
 no calibration measured counted once, and the share of the device time the simulation charged at
 each label."""
 
-import types
-
 import pytest
 
 from tests import fakes
@@ -36,16 +34,16 @@ def test_pricing_report_counts_unmeasured_points():
     op_call_pricer.price("aten.copy_", _MEASURED_KEY, 1, 1, 0, 100, "kernel_only")
     for key in ('["a"]', '["a"]', '["b"]', '["a"]'):
         op_call_pricer.price("aten.copy_", key, 1, 1, 0, 0, "kernel_only")
-    pricer = types.SimpleNamespace(op_call_pricer=op_call_pricer)
+    points = op_call_pricer.unmeasured_points
     host = fakes.FakeHostProfile("h20/host_costs.csv", ["host a", "host b", "cuda c"])
     # the device ms the simulation charged at each label, each priced call as often as it ran
     label_to_ms = {"measured": 3.0, "fallback_efficiency": 1.0}
 
     report = build_pricing_report(
-        True, [pricer], [host], label_to_ms, are_memory_units_measured=False
+        True, [points], [host], label_to_ms, are_memory_units_measured=False
     )
     report_twice = build_pricing_report(
-        True, [pricer, pricer], [host, host], label_to_ms, are_memory_units_measured=False
+        True, [points, points], [host, host], label_to_ms, are_memory_units_measured=False
     )
 
     # the two estimated calls, the three host rows and the memory units

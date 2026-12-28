@@ -1627,14 +1627,13 @@ BLOCK_MODULE = "block"
 class Tracing:
     """`ultrasim.trace`'s object. As a `with` block it yields an empty `Traces` and fills it on
     exit; as a decorator each call of the step records it anew and returns a new `Traces`. On exit
-    `pricer` (`ultrasim.Pricer`) gives each operation that launches a GPU kernel its device time:
-    the caller's, or when None the built-in GPU pricing (`operator_cost.GpuPricer`), which reads the
-    machine's profiling tables in the eager `kernel_only` mode and estimates an op call they lack.
-    Whichever it is, each operation takes its host issue time from the machine's host profile, a row
-    it lacks estimated, and the memory report is the machine's; the config is the machine cut to
-    `gpus`, the first `world_size` GPUs when unset, which are of one GPU model (`gpu_model`).
-    `Traces.pricing` records how the times were
-    priced. A recording with a compiled region (`compiled_regions`) is refused.
+    the machine's pricer of `gpu_model` (`MachineProfile.build_pricer`: the caller's, else the
+    built-in GPU pricing) gives each operation its device time, its host time and its scratch
+    bytes. The machine gives the rest: the framework's host time and a collective's enqueue (its
+    host profile, a row it lacks estimated), the GPU's memory and the process's memory beyond its
+    tensors. The config is the machine cut to `gpus`, the first `world_size` GPUs when unset, which
+    are of one GPU model (`gpu_model`). `Traces.pricing` records how the times were priced. A
+    recording with a compiled region (`compiled_regions`) is refused.
 
     `is_block_code_recorded`: whether the block's operations outside any module are recorded, under
     the module `BLOCK_MODULE` (`framework_code`). True for a caller's own step, all of which is the
@@ -1648,7 +1647,6 @@ class Tracing:
         model: torch.nn.Module | None,
         device: torch.device | str,
         gpus=None,
-        pricer=None,
         *,
         is_block_code_recorded: bool,
     ) -> None:
@@ -1657,7 +1655,6 @@ class Tracing:
         gpus = range(world_size) if gpus is None else gpus
         config = machine.sim_config(gpus)
         self.machine = machine
-        self.pricer = pricer
         self.is_block_code_recorded = is_block_code_recorded
         self.gpu_model = machine.get_rank_gpu_model(gpus)
         self.config = SimConfig.from_dict(config, machine.path / "machine.json")
@@ -1697,11 +1694,9 @@ class Tracing:
     def _fill(self, traces, recording: Trace) -> None:
         from ultrasim.frontend.compute_modeling.pricing import build_pricing_report
         from ultrasim.frontend.memory import format_memory_section, report_memory
-        from ultrasim.frontend.memory.scratch import calculate_peak_with_scratch
+        from ultrasim.frontend.memory.scratch import calculate_traced_peak
         from ultrasim.frontend.operator_cost import (
-            GpuPricer,
             build_operation_op_calls,
-            build_recording_pricer,
             calculate_host_ns,
             price_operations,
         )
@@ -1715,27 +1710,27 @@ class Tracing:
                     "operations are priced as one fused kernel"
                 )
         machine = self.machine
-        # built under a caller's pricer too: the memory report reads its scratch bytes
-        recording_pricer = build_recording_pricer(machine, self.gpu_model)
-        gpu_pricer = GpuPricer(recording_pricer)
-        pricer = gpu_pricer if self.pricer is None else self.pricer
         host = machine.host_profile(self.gpu_model)
+        pricer = machine.build_pricer(self.gpu_model, host)
         calls = build_operation_op_calls(operations)
         device_ns, total_ms = price_operations(operations, calls, pricer)
-        host_ns = calculate_host_ns(operations, calls, host)
-        label_to_ms = gpu_pricer.label_to_ms if self.pricer is None else {"custom": total_ms}
-        traces.workload = recording.op_graph(device_ns, host_ns, {})
-        traces.config = self.config
+        host_ns = calculate_host_ns(operations, calls, host, pricer.price_host)
+        if self.gpu_model in machine.pricers:
+            label_to_ms, unmeasured_points = {"custom": total_ms}, set()
+        else:
+            label_to_ms, unmeasured_points = pricer.label_to_ms, pricer.unmeasured_points
         non_torch_bytes, is_non_torch_measured = machine.get_trainer_non_torch_bytes()
-        peak_memory = calculate_peak_with_scratch(
-            recording, recording_pricer.op_call_pricer, machine.workspace_bytes
+        peak_memory = calculate_traced_peak(
+            recording, pricer, machine.workspace_bytes, unmeasured_points
         )
         gpu_memory_bytes = machine.accelerator(self.gpu_model)["gpu_memory_bytes"]
+        traces.workload = recording.op_graph(device_ns, host_ns, {})
+        traces.config = self.config
         traces.memory = report_memory(peak_memory, non_torch_bytes, gpu_memory_bytes)
         traces.memory_section = format_memory_section(peak_memory, non_torch_bytes)
         traces.pricing = build_pricing_report(
             machine.is_calibrated(self.gpu_model),
-            [recording_pricer],
+            [unmeasured_points],
             [host],
             label_to_ms,
             is_non_torch_measured,

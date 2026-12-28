@@ -6,7 +6,7 @@
 | `ultrasim.Experiment` | An [experiment](experiment-yaml.md). `Experiment.from_yaml` reads a file. |
 | `ultrasim.trace` | Record your own PyTorch code. |
 | `ultrasim.Traces` | Recorded code that `simulate` accepts. |
-| `ultrasim.Pricer` | The protocol of a [pricer](#use-your-own-pricer) for `trace`. |
+| `ultrasim.Pricer` | The protocol of a [pricer](#use-your-own-pricer), which gives the times of one device. |
 | `ultrasim.MachineProfile` | A machine to simulate. `MachineProfile.from_path` reads a directory. |
 | `ultrasim.Result` | The [output](output.md) of a simulation. `Result.from_path` reads a directory. |
 
@@ -76,20 +76,30 @@ outside the block and pass it as `model`.
 | `rank` | The rank that the block records. | `0` |
 | `device` | The device of the fake tensors. | `"cpu"` |
 | `model` | A model that was built outside the block, on PyTorch's `meta` device. | `None` |
-| `pricer` | A [pricer](#use-your-own-pricer). `None` uses UltraSim's GPU pricing. | `None` |
 
 `trace` also works as a decorator. More examples: [`examples/quickstart_trace.py`](../examples/quickstart_trace.py)
 and [`examples/custom_model/tp_block.py`](../examples/custom_model/tp_block.py).
 
 ### Use your own pricer
 
-A pricer is what gives each recorded operation its time on the device. By default, `trace` uses UltraSim's GPU
-pricing, which reads the [calibration](calibration.md). To model another device, pass an object with one method,
-`price(operation)`, that returns the time of the operation in milliseconds. `ultrasim.Pricer` is the protocol of
-this method. Your class does not have to inherit from it.
+A pricer is what gives the times and the scratch memory of each recorded operation on one device. By default,
+`trace` uses UltraSim's GPU pricing, which reads the [calibration](calibration.md). To model another device, give
+your own pricer to `MachineProfile.from_path`, in `pricers`. It maps the name of a device in
+[`machine.accelerators`](experiment-yaml.md#gpu-models) to an object with three methods:
+
+| Method | Returns | Asked about | What UltraSim still adds |
+| --- | --- | --- | --- |
+| `price(operation)` | The time on the device, in milliseconds | Each operation that starts a GPU kernel | Nothing |
+| `price_host(operation)` | The time of the host to issue the operation, or to wait for the device, in nanoseconds | The same operations, each point at which the host waits for the device, and each copy that needs no kernel | The host time of the framework, the start of the backward pass, and the host time to start a collective |
+| `find_scratch_bytes(operation)` | The bytes that the operation holds while it runs, beyond its tensors | The same operations as `price` | The recorded tensors, and the memory of the process beyond its tensors |
+
+All three are required: `from_path` raises a `TypeError` that names each missing method. It raises a `ValueError` for
+a name that `machine.accelerators` does not hold. `ultrasim.Pricer` is the protocol of these methods. Your class does
+not have to inherit from it.
 
 This pricer times the matrix multiply of a `torch.nn.Linear` with a bias at a fixed rate. It returns 0 for every
-other operation and counts them:
+other operation and counts them. The host takes a fixed time to issue each operation, and no operation takes scratch
+memory:
 
 ```python
 import torch
@@ -98,8 +108,9 @@ import ultrasim
 
 
 class LinearPricer:
-    def __init__(self, flops_per_ms):
+    def __init__(self, flops_per_ms, issue_ns):
         self.flops_per_ms = flops_per_ms
+        self.issue_ns = issue_ns
         self.unpriced_count = 0
 
     def price(self, operation) -> float:
@@ -111,14 +122,22 @@ class LinearPricer:
         in_features = activations.shape[1]
         return 2 * row_count * in_features * out_features / self.flops_per_ms
 
+    def price_host(self, operation) -> float:
+        return self.issue_ns
+
+    def find_scratch_bytes(self, operation) -> int:
+        return 0
+
 
 if __name__ == "__main__":
+    pricer = LinearPricer(flops_per_ms=1e8, issue_ns=1000)
     machine = ultrasim.MachineProfile.from_path(
-        "data/machine_profiles/h20-node", calibrations=["data/calibrations/h20-node"]
+        "data/machine_profiles/h20-node",
+        calibrations=["data/calibrations/h20-node"],
+        pricers={"H20": pricer},
     )
-    pricer = LinearPricer(flops_per_ms=1e8)
 
-    with ultrasim.trace(world_size=2, machine=machine, pricer=pricer) as traces:
+    with ultrasim.trace(world_size=2, machine=machine) as traces:
         layer = torch.nn.Linear(4096, 4096, dtype=torch.bfloat16)
         layer(torch.randn(2048, 4096, dtype=torch.bfloat16))
 
@@ -126,8 +145,8 @@ if __name__ == "__main__":
     print(result.metrics["program_finish_ns"], pricer.unpriced_count)
 ```
 
-After the block ends, `trace` calls `price` once for each priced operation, in the order of the recording. A pricer
-reads the operation and must not change it. It can rely on these fields, and on no others:
+After the block ends, `trace` calls each method once for each operation that the method is asked about, in the order
+of the recording. A pricer reads the operation and must not change it. It can rely on these fields, and on no others:
 
 | Field | Type | Content |
 | --- | --- | --- |
@@ -138,22 +157,28 @@ reads the operation and must not change it. It can rely on these fields, and on 
 | `flops` | `int` | The FLOPs that UltraSim counted for the call. It is 0 when UltraSim has no count for the operator, which does not mean that the call does no work. |
 | `bytes` | `int` | The bytes that the call moves. |
 | `backward` | `bool` | Whether the call runs in the backward pass. |
+| `host_sync` | `bool` | Whether the operation is a point at which the host waits for the device. Only `price_host` is asked about one. Its `name` says which: `item_sync`, `copy_to_host_sync`, `copy_to_device_sync`, `device_synchronize`, `stream_synchronize` or `event_synchronize`. It has no arguments, no output shapes, no FLOPs and no bytes. |
 | `module` | `str` | The name of the module that made the call. |
 
-A pricer is asked only about an operation that starts a GPU kernel. It is never asked about a copy that needs no
-kernel, such as `clone()` of a contiguous tensor, a collective, a wait, or a point at which the host waits for the
-GPU. Each of these takes 0 ns on the device, and the time of a collective comes from the network simulation. A view
-also takes 0 ns, and a pricer is never asked about it. This rule comes from the GPU pricing. It also applies to a device on which a copy takes time.
+`price` is asked only about an operation that starts a GPU kernel. It is never asked about a copy that needs no
+kernel, such as `clone()` of a contiguous tensor, a collective, a wait for a collective, or a point at which the host
+waits for the device. Each of these takes 0 ns on the device, and the time of a collective comes from the network
+simulation. A view also takes 0 ns, and no method is asked about it. This rule comes from the GPU pricing. It also
+applies to a device on which a copy takes time.
 
-A pricer returns a time for every operation that it is asked about. UltraSim does not put its own price in the
-place of that time. 0 is valid, for example for an operation that your pricer does not model. A negative,
-infinite or NaN value, a value that is not a number, or a time of 2^64 ns or more raises a `ValueError` that
-names the operation.
+At a point at which the host waits, the simulation already waits for the work of the device. `price_host` returns
+what the call takes beyond that. Where one call of a library starts several operations, `price_host` is asked only
+about the first one, and its time is that of the whole call.
 
-A pricer decides only the time of an operation on the device:
+A pricer returns a value for every operation that it is asked about. UltraSim does not put its own value in the
+place of it. 0 is valid, for example for an operation that your pricer does not model. A negative, infinite or NaN
+value, a value that is not a number, a time of 2^64 ns or more, or scratch bytes that are not an integer raise a
+`ValueError` that names the operation.
 
-- The host time and the [memory](output.md#memory) report are still those of `machine`, with its GPU.
-- `machine` must still be a complete GPU machine profile.
+Everything else comes from the machine profile:
+
+- The memory capacity of the device is that of its entry in `machine.accelerators`.
+- The device must still have a complete entry there.
 - An [experiment](experiment-yaml.md) takes no pricer.
 
 [Output](output.md#how-much-was-measured) describes what the metrics report with a pricer.

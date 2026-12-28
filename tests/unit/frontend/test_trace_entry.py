@@ -60,6 +60,45 @@ def test_trace_rejects_several_gpu_models(monkeypatch, tmp_path):
     ultrasim.trace(machine=machine, world_size=1)
 
 
+class ConstantPricer:
+    """A pricer of one time on the device, no host time and no scratch."""
+
+    def __init__(self, device_ms):
+        self.device_ms = device_ms
+
+    def price(self, operation):
+        return self.device_ms
+
+    def price_host(self, operation):
+        return 0
+
+    def find_scratch_bytes(self, operation):
+        return 0
+
+
+@pytest.mark.parametrize(
+    "gpu_types, duration_ns", [(["H20", "H100"], 2_000_000), (["H100", "H20"], 5_000_000)]
+)
+def test_trace_takes_gpu_model_pricer(monkeypatch, tmp_path, gpu_types, duration_ns):
+    fake_modules(monkeypatch, ["megatron"])
+    fake_calibration(fake_data_dir(monkeypatch, tmp_path))
+    directory = machine_profile_dir(
+        tmp_path,
+        gpu_count=2,
+        accelerators={"H20": h20_accelerator, "H100": h20_accelerator},
+        gpu_types=gpu_types,
+    )
+    pricers = {"H20": ConstantPricer(2), "H100": ConstantPricer(5)}
+    machine = MachineProfile.from_path(directory, pricers=pricers)
+
+    # rank 0 alone, on the first GPU
+    with ultrasim.trace(machine=machine, world_size=1) as traces:
+        torch.randn(16, 64)
+
+    (operation,) = rank_operations(op_graph_records(traces.workload), 0)
+    assert operation.compute.duration_ns == duration_ns
+
+
 def test_trace_holds_the_memory_of_the_traced_rank(monkeypatch, tmp_path):
     fake_modules(monkeypatch, ["megatron"])
     fake_calibration(fake_data_dir(monkeypatch, tmp_path))
