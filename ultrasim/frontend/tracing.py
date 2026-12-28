@@ -1632,7 +1632,8 @@ class Tracing:
     machine's profiling tables in the eager `kernel_only` mode and estimates an op call they lack.
     Whichever it is, each operation takes its host issue time from the machine's host profile, a row
     it lacks estimated, and the memory report is the machine's; the config is the machine cut to
-    `gpus`, the first `world_size` GPUs when unset. `Traces.pricing` records how the times were
+    `gpus`, the first `world_size` GPUs when unset, which are of one GPU model (`gpu_model`).
+    `Traces.pricing` records how the times were
     priced. A recording with a compiled region (`compiled_regions`) is refused.
 
     `is_block_code_recorded`: whether the block's operations outside any module are recorded, under
@@ -1653,15 +1654,12 @@ class Tracing:
     ) -> None:
         from ultrasim.engine.config.sim_config import SimConfig
 
-        config = machine.sim_config(range(world_size) if gpus is None else gpus)
+        gpus = range(world_size) if gpus is None else gpus
+        config = machine.sim_config(gpus)
         self.machine = machine
         self.pricer = pricer
         self.is_block_code_recorded = is_block_code_recorded
-        self.gpu = next(
-            node["gpu_type"]
-            for node in config["machine"]["topology"]["nodes"]
-            if node["type"] == "gpu"
-        )
+        self.gpu_model = machine.get_rank_gpu_model(gpus)
         self.config = SimConfig.from_dict(config, machine.path / "machine.json")
         self.recorded = functools.partial(
             record, world_size=world_size, rank=rank, model=model, device=device
@@ -1718,10 +1716,10 @@ class Tracing:
                 )
         machine = self.machine
         # built under a caller's pricer too: the memory report reads its scratch bytes
-        recording_pricer = build_recording_pricer(machine, self.gpu)
+        recording_pricer = build_recording_pricer(machine, self.gpu_model)
         gpu_pricer = GpuPricer(recording_pricer)
         pricer = gpu_pricer if self.pricer is None else self.pricer
-        host = machine.host_profile()
+        host = machine.host_profile(self.gpu_model)
         calls = build_operation_op_calls(operations)
         device_ns, total_ms = price_operations(operations, calls, pricer)
         host_ns = calculate_host_ns(operations, calls, host)
@@ -1732,10 +1730,11 @@ class Tracing:
         peak_memory = calculate_peak_with_scratch(
             recording, recording_pricer.op_call_pricer, machine.workspace_bytes
         )
-        traces.memory = report_memory(peak_memory, non_torch_bytes, machine.gpu_memory_bytes)
+        gpu_memory_bytes = machine.accelerator(self.gpu_model)["gpu_memory_bytes"]
+        traces.memory = report_memory(peak_memory, non_torch_bytes, gpu_memory_bytes)
         traces.memory_section = format_memory_section(peak_memory, non_torch_bytes)
         traces.pricing = build_pricing_report(
-            machine.is_calibrated,
+            machine.is_calibrated(self.gpu_model),
             [recording_pricer],
             [host],
             label_to_ms,

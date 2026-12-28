@@ -82,7 +82,7 @@ def build_run_id() -> str:
 
 @contextlib.contextmanager
 def open_calibration_run(out: Path, gpu: str):
-    """A run of `out`'s profiling table of the GPU type `gpu` being measured. It yields a
+    """A run of `out`'s profiling table of the GPU model `gpu` being measured. It yields a
     calibration directory of its own, hidden in `out`, whose `operators/<gpu>/` holds the one run
     (`build_run_id`) the run's points are written into and read back from. When the block ends with
     points written, the run is renamed to `out/operators/<gpu>/<run id>`, so a reader sees it whole
@@ -129,28 +129,31 @@ def calibrate(experiment, out: Path, list_training_firings=None) -> CalibrationC
         raise ValueError("the experiment declares neither a serving nor a training section")
     if experiment.hardware.machine_profile is None:
         raise ValueError("hardware.machine_profile is unset; detection is not carried yet")
-    gpu = experiment.hardware.gpu.lower()
+    gpu_model = MachineProfile.from_path(experiment.hardware.machine_profile).get_rank_gpu_model(
+        experiment.rank_gpus
+    )
+    gpu = gpu_model.lower()
     profiled_calls, missing_calls = [], []
     with open_calibration_run(out, gpu) as run_calibration:
         profile = MachineProfile.from_path(
             experiment.hardware.machine_profile,
             (run_calibration, out, *experiment.hardware.calibrations),
         )
-        accelerator = profile.accelerator()
+        accelerator = profile.accelerator(gpu_model)
         set_compute_capability(
             parse_compute_capability(accelerator), does_trace_vllm=experiment.serving is not None
         )
         if experiment.serving is not None:
-            profiled, missing = _find_unprofiled_serving_op_calls(experiment, profile, accelerator)
+            profiled, missing = _find_unprofiled_serving_op_calls(experiment, profile, gpu_model)
             profiled_calls += profiled
             missing_calls += missing
         profiled, missing = _find_unprofiled_training_op_calls(
-            experiment, profile, accelerator, list_training_firings
+            experiment, profile, gpu_model, list_training_firings
         )
         profiled_calls += profiled
         missing_calls += missing
         for line in format_points_above_efficiency_one(
-            profile.list_profiling_runs(gpu), accelerator
+            profile.list_profiling_runs(gpu_model), accelerator
         ):
             print(line, flush=True)
     for directory, count in _count_op_directories(missing_calls):
@@ -221,8 +224,8 @@ def profile_missing_op_calls(list_missing_op_calls, measure_op_calls, round_coun
 SERVING_PROFILING_ROUND_COUNT = 3
 
 
-def _find_unprofiled_serving_op_calls(experiment, profile, accelerator: dict) -> tuple[list, list]:
-    """The op calls the experiment's serving simulation reads that the GPU's profiling table
+def _find_unprofiled_serving_op_calls(experiment, profile, gpu_model: str) -> tuple[list, list]:
+    """The op calls the experiment's serving simulation reads that `gpu_model`'s profiling table
     (`profile.list_profiling_runs`) lacks, found by pricing every op call its launch can reach
     (`price_reachable_op_calls`) on a fresh engine reading `profile`'s calibrations, with an
     `UnprofiledOpCallRecorder` for its pricer, and profiled into its first run
@@ -243,9 +246,7 @@ def _find_unprofiled_serving_op_calls(experiment, profile, accelerator: dict) ->
     def list_missing_op_calls() -> list:
         engines[:] = [VllmEngine(experiment, profile)]
         recorder = profiler.UnprofiledOpCallRecorder(
-            ProfilingTable.from_run_directories(
-                profile.list_profiling_runs(experiment.hardware.gpu)
-            )
+            ProfilingTable.from_run_directories(profile.list_profiling_runs(gpu_model))
         )
         engines[0].step_pricer.op_call_pricer = recorder
         price_reachable_op_calls(engines[0])
@@ -254,9 +255,9 @@ def _find_unprofiled_serving_op_calls(experiment, profile, accelerator: dict) ->
         )
 
     def measure_op_calls(calls: list) -> int:
-        check_host_compute_capability(accelerator)
+        check_host_compute_capability(profile.accelerator(gpu_model))
         scheduler_limits = profiler.get_scheduler_limits(engines[0].vllm_config)
-        runs = profile.list_profiling_runs(experiment.hardware.gpu)
+        runs = profile.list_profiling_runs(gpu_model)
         return profiler.measure_op_calls(calls, runs, model, scheduler_limits)
 
     profiled, missing = profile_missing_op_calls(
@@ -277,16 +278,16 @@ TRAINING_PROFILING_ROUND_COUNT = 2
 
 
 def _find_unprofiled_training_op_calls(
-    experiment, profile, accelerator: dict, list_training_firings=None
+    experiment, profile, gpu_model: str, list_training_firings=None
 ) -> tuple[list, list]:
-    """The op calls the experiment's training firings (`training_firings`) price that the GPU's
+    """The op calls the experiment's training firings (`training_firings`) price that `gpu_model`'s
     profiling table (`profile.list_profiling_runs`) lacks: every firing's micro-batch groups traced
     and read as a simulation reads them (`megatron.engine.get_firing_op_calls`; torchtitan's train
-    steps, `torchtitan.experiment.get_train_step_op_calls`), each priced in the
-    training mode by an `UnprofiledOpCallRecorder`, and those it keeps
-    (`select_op_calls_to_profile`: every token-level call and an attention op's sample) profiled
-    into its first run (`measure_op_calls`), for `TRAINING_PROFILING_ROUND_COUNT` rounds
-    (`profile_missing_op_calls`). Returns (each call profiled, the calls still missing)."""
+    steps, `torchtitan.experiment.get_train_step_op_calls`), each priced in the training mode by an
+    `UnprofiledOpCallRecorder`, and those it keeps (`select_op_calls_to_profile`: every token-level
+    call and an attention op's sample) profiled into its first run (`measure_op_calls`), for
+    `TRAINING_PROFILING_ROUND_COUNT` rounds (`profile_missing_op_calls`). Returns (each call
+    profiled, the calls still missing)."""
     from .frontend.compute_capability import check_host_compute_capability
     from .frontend.compute_modeling import profiler
     from .frontend.compute_modeling.pricing import ProfilingTable
@@ -306,9 +307,7 @@ def _find_unprofiled_training_op_calls(
 
     def list_missing_op_calls() -> list:
         recorder = profiler.UnprofiledOpCallRecorder(
-            ProfilingTable.from_run_directories(
-                profile.list_profiling_runs(experiment.hardware.gpu)
-            )
+            ProfilingTable.from_run_directories(profile.list_profiling_runs(gpu_model))
         )
         pricer = RecordingOpCallPricer(recorder)
         for call in calls:
@@ -318,8 +317,8 @@ def _find_unprofiled_training_op_calls(
         )
 
     def measure_op_calls(missing: list) -> int:
-        check_host_compute_capability(accelerator)
-        runs = profile.list_profiling_runs(experiment.hardware.gpu)
+        check_host_compute_capability(profile.accelerator(gpu_model))
+        runs = profile.list_profiling_runs(gpu_model)
         return profiler.measure_op_calls(missing, runs, {}, {})
 
     return profile_missing_op_calls(

@@ -26,3 +26,11 @@ def test_sim_config_loads_machine_file(tmp_path):
         SimConfig.from_path(config_file(tmp_path, machine, format="ultrasim.config.v0"))
     with pytest.raises(ValueError):
         SimConfig.from_path(config_file(tmp_path, machine, transport_profile="fixed_rate"))
+
+
+def test_config_file_rejects_accelerator(tmp_path):
+    machine = nvswitch_machine(2)
+    machine["accelerator"] = machine.pop("accelerators")["H20"]
+
+    with pytest.raises(ValueError, match="config.json: machine.accelerator .*accelerators"):
+        SimConfig.from_path(config_file(tmp_path, machine))

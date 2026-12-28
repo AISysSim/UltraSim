@@ -65,6 +65,30 @@ def test_experiment_rejects_invalid_fields(change):
         Experiment.from_dict(change)
 
 
+def test_experiment_rejects_hardware_gpu():
+    declared = serving_mapping([{"role": "both", "gpus": [0]}])
+    declared["hardware"]["gpu"] = "H20"
+
+    with pytest.raises(ValueError, match="hardware.gpu .*remove the line"):
+        Experiment.from_dict(declared)
+
+
+def test_inline_machine_rejects_accelerator():
+    machine = mesh_machine(2)
+    machine["accelerator"] = machine.pop("accelerators")["H20"]
+    hardware = {"machine": machine}
+
+    for section in ({"chakra_et": {"prefix": "trace"}}, {"simai": {"workload": "workload.txt"}}):
+        with pytest.raises(ValueError, match='machine.accelerator .*"accelerators": {'):
+            Experiment.from_dict({"hardware": hardware, **section})
+
+
+def test_rank_gpus_follow_experiment_order():
+    instances = [{"role": "prefill", "gpus": [2, 3]}, {"role": "decode", "gpus": [1, 0]}]
+
+    assert Experiment.from_dict(serving_mapping(instances)).rank_gpus == (2, 3, 1, 0)
+
+
 def test_experiment_serving_round_trip():
     declared = serving_mapping(
         [

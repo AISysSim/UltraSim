@@ -75,7 +75,6 @@ def sim_config(experiment, profile, tensor_parallel: int) -> dict:
             f"hardware.gpus {experiment.hardware.gpus}; the machine profile {profile.path} has "
             f"{machine['metadata']['num_gpus']}"
         )
-    profile.check_gpu(experiment.hardware.gpu, machine)
     instances = [
         {
             "engine": serving.engine,
@@ -204,6 +203,7 @@ def run_serving(experiment, profile, out: Path, launcher) -> dict:
 
     require("serving")
 
+    is_calibrated = profile.is_calibrated(profile.get_rank_gpu_model(experiment.rank_gpus))
     engine = VllmEngine(experiment, profile, launcher)
     memory_section = format_memory_section(engine.peak_memory, engine.non_torch_bytes)
     if not engine.kv_blocks:
@@ -212,7 +212,7 @@ def run_serving(experiment, profile, out: Path, launcher) -> dict:
             out,
             engine.report_memory(),
             {},
-            profile.is_calibrated,
+            is_calibrated,
             engine.are_memory_units_measured,
             memory_section,
         )
@@ -237,7 +237,7 @@ def run_serving(experiment, profile, out: Path, launcher) -> dict:
         out,
         metrics(read_jsonl(out / "timeline.jsonl")) | engine.report_memory(),
         {"serve": served},
-        profile.is_calibrated,
+        is_calibrated,
         engine.are_memory_units_measured,
         section + memory_section,
     )

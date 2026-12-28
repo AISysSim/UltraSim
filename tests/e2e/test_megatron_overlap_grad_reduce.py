@@ -198,7 +198,6 @@ def overlapped_experiment(tmp_path, global_batch_size: int, **options):
         {
             "model": str(tiny_hf_config(tmp_path, "llama", layer_count=LAYER_COUNT)),
             "hardware": {
-                "gpu": "H20",
                 "gpus": 2,
                 "machine_profile": str(
                     machine_profile_dir(tmp_path, gpu_count=2, roce_switch=True)

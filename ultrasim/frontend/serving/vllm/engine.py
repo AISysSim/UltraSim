@@ -297,8 +297,9 @@ class VllmEngine:
         self.config_path.write_text(
             json.dumps(sim_config(experiment, profile, tensor_parallel)), encoding="utf-8"
         )
-        runs = profile.list_profiling_runs(experiment.hardware.gpu)
-        accelerator = profile.accelerator()
+        gpu_model = profile.get_rank_gpu_model(experiment.rank_gpus)
+        runs = profile.list_profiling_runs(gpu_model)
+        accelerator = profile.accelerator(gpu_model)
         traced_arguments = trace_arguments(args, sampling, serving)
 
         # A model of its own for the memory profile and the coverage traces. Under
@@ -342,13 +343,13 @@ class VllmEngine:
         self.step_pricer = step_pricer
         self.parallelism = Parallelism(experiment.hardware.gpus, tensor_parallel, expert_parallel)
         self.graph_kernel_gap_ns, self.eager_kernel_gap_ns = (
-            profile.graph_kernel_gap_ns,
-            profile.eager_kernel_gap_ns,
+            accelerator["graph_kernel_gap_ns"],
+            accelerator["eager_kernel_gap_ns"],
         )
         self.batch_tables = work
         self.moe_hot = None
         self.routing_draw = serving.routing_draw
-        self.host_profile = profile.host_profile()
+        self.host_profile = profile.host_profile(gpu_model)
         step_pricer.host_profile = self.host_profile
         self.costs: dict[tuple[int, vllm_step.StepShape], StepTiming] = {}
         # the vLLM model `trace` traces on: the probe under `enable_symbolic_tracing`, else none
@@ -399,7 +400,7 @@ class VllmEngine:
         own count. A KV cache of no block leaves the profile run's peak."""
         from ultrasim.frontend.memory.scratch import calculate_peak_with_scratch
 
-        self.gpu_memory_bytes = profile.gpu_memory_bytes
+        self.gpu_memory_bytes = pricer.accelerator["gpu_memory_bytes"]
         available_bytes = probe.available_kv_bytes(self.gpu_memory_bytes, self.non_torch_bytes)
         self.does_vllm_launch = probe.does_vllm_launch(available_bytes)
         derived = probe.build_kv_cache_config(available_bytes).num_blocks
@@ -757,13 +758,15 @@ class VllmEngine:
 def engine_config(experiment, work: Path, profile):
     """vLLM's `EngineArgs` from the section's options over the experiment's model config (copied
     into `work`), and the `VllmConfig` vLLM resolves from them at the compute capability of
-    `profile`'s machine, which vLLM reports from here on. Needs vLLM and a GPU."""
+    the ranks' GPU model on `profile`'s machine, which vLLM reports from here on. Needs vLLM and a
+    GPU."""
     from ultrasim.frontend.compute_capability import (
         parse_compute_capability,
         set_compute_capability,
     )
 
-    set_compute_capability(parse_compute_capability(profile.accelerator()), does_trace_vllm=True)
+    accelerator = profile.accelerator(profile.get_rank_gpu_model(experiment.rank_gpus))
+    set_compute_capability(parse_compute_capability(accelerator), does_trace_vllm=True)
     from vllm.engine.arg_utils import EngineArgs
     from vllm.usage.usage_lib import UsageContext
 

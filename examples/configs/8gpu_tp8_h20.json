@@ -15,14 +15,16 @@
         "link_count": 8
       }
     },
-    "accelerator": {
-      "peak_tflops_mm": 148,
-      "peak_tflops_math": 44,
-      "peak_memory_bandwidth_GBps": 4000,
-      "peak_tflops_mm_fp8": 296,
-      "gpu_memory_bytes": 102010781696,
-      "compute_capability": "9.0",
-      "multiprocessor_count": 78
+    "accelerators": {
+      "H20": {
+        "peak_tflops_mm": 148,
+        "peak_tflops_math": 44,
+        "peak_memory_bandwidth_GBps": 4000,
+        "peak_tflops_mm_fp8": 296,
+        "gpu_memory_bytes": 102010781696,
+        "compute_capability": "9.0",
+        "multiprocessor_count": 78
+      }
     },
     "topology": {
       "nodes": [

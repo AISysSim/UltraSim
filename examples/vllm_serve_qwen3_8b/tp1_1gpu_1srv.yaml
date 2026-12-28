@@ -2,7 +2,6 @@
 # (examples/workloads/burst_16_seed0.yaml).
 model: data/models/qwen3_8b.json
 hardware:
-  gpu: H20
   gpus: 8
   machine_profile: data/machine_profiles/h20-node
   calibrations: [data/calibrations/h20-node]

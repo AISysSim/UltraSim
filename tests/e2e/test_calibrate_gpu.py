@@ -41,7 +41,7 @@ def _build_experiment(
     return Experiment.from_dict(
         {
             "model": str(model),
-            "hardware": {"gpu": "H20", "gpus": GPU_COUNT, "machine_profile": str(machine)},
+            "hardware": {"gpus": GPU_COUNT, "machine_profile": str(machine)},
             "serving": {
                 "engine": "vllm",
                 "options": {

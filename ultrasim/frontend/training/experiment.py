@@ -403,9 +403,7 @@ def sim_config(experiment, profile) -> dict:
         raise ValueError(
             f"hardware.gpus {experiment.hardware.gpus}; training.gpus names {len(gpus)}"
         )
-    config = profile.sim_config(gpus)
-    profile.check_gpu(experiment.hardware.gpu, config["machine"])
-    return config
+    return profile.sim_config(gpus)
 
 
 def calculate_utilization(result: TaskResult, world_size: int, peak_flops_per_s: float) -> dict:
@@ -456,8 +454,10 @@ def run_training(experiment, profile, out: Path, launcher) -> dict:
 
         return run_torchtitan_training(experiment, profile, out, launcher)
     require("training")
-    pricer = build_recording_pricer(profile, experiment.hardware.gpu)
-    host_profile = profile.host_profile()
+    gpu_model = profile.get_rank_gpu_model(experiment.rank_gpus)
+    accelerator = profile.accelerator(gpu_model)
+    pricer = build_recording_pricer(profile, gpu_model)
+    host_profile = profile.host_profile(gpu_model)
     work = Path(tempfile.mkdtemp(prefix="ultrasim-train-"))
     try:
         config = work / "config.json"
@@ -471,7 +471,7 @@ def run_training(experiment, profile, out: Path, launcher) -> dict:
                 pricer,
                 host_profile,
                 launcher=launcher,
-                eager_kernel_gap_ns=profile.eager_kernel_gap_ns,
+                eager_kernel_gap_ns=accelerator["eager_kernel_gap_ns"],
             )
             batch = firing.batch
             print(
@@ -492,14 +492,14 @@ def run_training(experiment, profile, out: Path, launcher) -> dict:
     )
     metrics = {f"{name}_s": result.seconds for name, result in results.items()}
     train_step = results["train_step"]
-    peak_flops_per_s = profile.accelerator()["peak_tflops_mm"] * 1e12
+    peak_flops_per_s = accelerator["peak_tflops_mm"] * 1e12
     metrics |= calculate_utilization(train_step, engine.parallelism["world_size"], peak_flops_per_s)
-    metrics |= report_memory(peak_memory, non_torch_bytes, profile.gpu_memory_bytes)
+    metrics |= report_memory(peak_memory, non_torch_bytes, accelerator["gpu_memory_bytes"])
     return write_outputs(
         out,
         metrics,
         results,
-        profile.is_calibrated,
+        profile.is_calibrated(gpu_model),
         is_non_torch_measured,
         format_operator_section(train_step.operator_to_ms)
         + format_memory_section(peak_memory, non_torch_bytes),

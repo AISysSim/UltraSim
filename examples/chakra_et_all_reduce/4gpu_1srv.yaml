@@ -3,8 +3,9 @@
 # GEMM, the all-reduce of its output, and an add that reads the all-reduce's result.
 hardware:
   machine:
-    accelerator:
-      compute_capability: "9.0"
+    accelerators:
+      H20:
+        compute_capability: "9.0"
     topology:
       nodes:
       - {"id": 0, "type": "gpu", "server": 0}

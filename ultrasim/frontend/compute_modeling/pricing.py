@@ -681,7 +681,7 @@ MEASURED_EFFICIENCY = "measured_efficiency"
 UNCALIBRATED_GPU = "uncalibrated_gpu"
 
 
-# The fields of `machine.json`'s `accelerator` a roofline reads: its peaks and its SMs.
+# The fields of an entry of `machine.json`'s `accelerators` a roofline reads: its peaks and its SMs.
 ACCELERATOR_FIELDS = ("peak_tflops_mm", "peak_memory_bandwidth_GBps", "multiprocessor_count")
 
 
@@ -729,7 +729,8 @@ class GpuPeaks:
     def from_accelerator(
         cls, accelerator: Mapping, mode_to_floor_ms: Mapping[str, float]
     ) -> GpuPeaks:
-        """From `machine.json`'s `accelerator` (`peak_tflops_mm`, `peak_memory_bandwidth_GBps`)."""
+        """From an entry of `machine.json`'s `accelerators` (`peak_tflops_mm`,
+        `peak_memory_bandwidth_GBps`)."""
         return cls(
             accelerator["peak_tflops_mm"] * 1e9,
             accelerator["peak_memory_bandwidth_GBps"] * 1e6,

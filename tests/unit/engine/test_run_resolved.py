@@ -10,6 +10,7 @@ from tests.builders import collective, gpu_lane, machine_config, mesh_config, nv
 from ultrasim.engine import Traces, run_resolved
 from ultrasim.engine.flow.engine import FlowLauncher
 from ultrasim.engine.lowering import CollectiveKind, OpGraphBuilder
+from ultrasim.engine.lowering.program import SimProgram
 from ultrasim.engine.lowering.program_types import ProgramError
 
 pytestmark = pytest.mark.cpu_only
@@ -73,3 +74,39 @@ def test_run_resolved_collectives_forced_env(tmp_path):
     assert not (tmp_path / "untuned" / "collectives.csv").exists()
     with pytest.raises(ProgramError):
         run_resolved(Traces(workload, no_capability), tmp_path / "bare", FlowLauncher())
+
+
+def _mixed_machine() -> dict:
+    """Two servers of two GPUs: GPUs 0 and 1 name the H20, 2 and 3 the V100."""
+    machine = nvswitch_machine(4, server_count=2, compute_capability="9.0")
+    machine["accelerators"]["V100"] = {"compute_capability": "7.0"}
+    for node in machine["topology"]["nodes"][:4]:
+        node["gpu_type"] = "H20" if node["server"] == 0 else "V100"
+    return machine
+
+
+def test_tuner_reads_serving_ranks_gpu_model():
+    workload = collective(CollectiveKind.ALL_REDUCE, 4, 4_096, group=[0, 1])
+    instance = {"engine": "vllm", "role": "both", "tensor_parallel": 2, "gpus": [0, 1]}
+    settings = {
+        "payload_mtu_bytes": 1_000,
+        "nccl_channels": 32,
+        "serving": {"instances": [instance]},
+    }
+    one_gpu_model = nvswitch_machine(4, server_count=2, compute_capability="9.0")
+
+    mixed = SimProgram.compile(workload, machine_config(_mixed_machine(), **settings))
+    expected = SimProgram.compile(workload, machine_config(one_gpu_model, **settings))
+
+    assert mixed == expected
+
+
+def test_tuner_rejects_several_gpu_models():
+    workload = collective(CollectiveKind.ALL_REDUCE, 4, 4_096, group=[0, 1])
+    tuned = machine_config(_mixed_machine(), payload_mtu_bytes=1_000, nccl_channels=32)
+    untuned = machine_config(_mixed_machine(), payload_mtu_bytes=1_000)
+
+    with pytest.raises(ProgramError, match=r"several GPU models \['H20', 'V100'\]"):
+        SimProgram.compile(workload, tuned)
+    # a machine whose collectives no tuner chooses reads no datasheet
+    SimProgram.compile(workload, untuned)

@@ -2,7 +2,6 @@
 # a burst of 32 requests of 1,024 prompt tokens and 2 output tokens.
 model: data/models/qwen3_30b_a3b.json
 hardware:
-  gpu: H20
   gpus: 32
   machine_profile: data/machine_profiles/h20-4srv-200g-tree
   calibrations: [data/calibrations/h20-node]
