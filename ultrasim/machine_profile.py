@@ -19,10 +19,12 @@ tables the lowering prices each tuned collective from, and its `collective_libra
 libraries whose decisions it reproduces.
 
 A calibration: a directory of points measured on that machine, which an Experiment names in
-`hardware.calibrations` and `ultrasim calibrate` writes. `operators/<gpu>/<run id>/` is a run of
-the GPU's profiling table (`ProfilingTable`): the table merges every run of every calibration the
-Experiment names, and the default calibration's; `host_costs.csv` the host's category table and
-`cuda_terms.csv` its CUDA terms (`HostProfile`); `non_torch_units.json` the memory units:
+`hardware.calibrations` and `ultrasim calibrate` writes. `operators/<gpu>/`, a GPU model's name in
+lower case, holds what was measured on that GPU model (`get_gpu_directory`): each `<run id>/` is a
+run of its profiling table (`ProfilingTable`), which merges every run of every calibration the
+Experiment names, and the default calibration's, and `cuda_terms.csv` is its CUDA terms
+(`HostProfile`), beside the host's rows that the same measurement writes. The top level holds the
+host's: `host_costs.csv` its category table and `non_torch_units.json` the memory units:
 `nccl_connect_bytes` (group size → the bytes an NCCL group's first collective adds beyond torch's
 allocation, `scripts.non_torch_units`; `memory.formulas.runtime_non_torch_bytes` prices the serving
 engine's non-torch growth from them), `expert_parallel_bytes` (the bytes an engine's expert
@@ -35,11 +37,12 @@ the end step of vLLM's CUDA graph memory profile a rank, as read), `kernel_image
 training process held beyond PyTorch's reserved memory: what the driver reports in use less what
 PyTorch reserves) and `workspace_bytes` (the PyTorch bytes a thread's cuBLAS and cuBLASLt
 workspaces hold until the process ends, `scripts.non_torch_units --workspace-threads`; no op's
-scratch). Each other file is read from the first
-calibration holding it, the default calibration's (`get_default_calibration_directory`) where none
-does. A GPU's profiling table always holds the default calibration's runs of that GPU. A GPU model
-is uncalibrated when no run holds it: every op call time is then estimated on the default
-calibration's efficiency models at its own datasheet's peaks (`list_default_calibration_runs`).
+scratch). Each row of `host_costs.csv` and `cuda_terms.csv` is read from the first calibration
+holding that row, and `non_torch_units.json` from the first holding the file, the default
+calibration's (`get_default_calibration_directory`) where none does. A GPU's profiling table always
+holds the default calibration's runs of that GPU. A GPU model is uncalibrated when no run holds it:
+every op call time is then estimated on the default calibration's efficiency models at its own
+datasheet's peaks (`list_default_calibration_runs`).
 """
 
 from __future__ import annotations
@@ -64,6 +67,8 @@ non_torch_keys = (
     "workspace_bytes",
 )
 profile_keys = ("pcie_bytes_per_s",)
+CUDA_TERMS_FILE = "cuda_terms.csv"
+DEFAULT_CALIBRATION_GPU_MODEL = "H20"
 KERNEL_GAP_KEYS = ("graph_kernel_gap_ns", "eager_kernel_gap_ns")
 ACCELERATORS_FORM = (
     'the machine section holds each GPU model\'s datasheet by its name, "accelerators": '
@@ -132,13 +137,27 @@ def get_default_calibration_directory() -> Path:
     return data_dir() / "calibrations" / "h20-node"
 
 
+def get_gpu_directory(calibration: Path, gpu_model: str) -> Path:
+    """The directory of `calibration` that holds what was measured on `gpu_model`."""
+    return calibration / "operators" / gpu_model.lower()
+
+
+def get_default_cuda_terms_path() -> Path:
+    """The CUDA terms of the default calibration."""
+    calibration = get_default_calibration_directory()
+    return get_gpu_directory(calibration, DEFAULT_CALIBRATION_GPU_MODEL) / CUDA_TERMS_FILE
+
+
 def list_default_calibration_runs() -> tuple[Path, ...]:
     """The runs of the default calibration's profiling tables, whose efficiency models price a GPU
     with no table of its own: an efficiency is a fraction of the datasheet peaks, so an efficiency
     model carries to another GPU's peaks, where its measured times would not."""
     from .frontend.compute_modeling.pricing import list_calibration_runs
 
-    return tuple(list_calibration_runs(get_default_calibration_directory() / "operators" / "h20"))
+    calibration = get_default_calibration_directory()
+    return tuple(
+        list_calibration_runs(get_gpu_directory(calibration, DEFAULT_CALIBRATION_GPU_MODEL))
+    )
 
 
 def read_default_calibration_accelerator() -> dict:
@@ -147,7 +166,8 @@ def read_default_calibration_accelerator() -> dict:
     path = (
         data_dir() / "machine_profiles" / get_default_calibration_directory().name / "machine.json"
     )
-    return json.loads(path.read_text(encoding="utf-8"))["machine"]["accelerators"]["H20"]
+    accelerators = json.loads(path.read_text(encoding="utf-8"))["machine"]["accelerators"]
+    return accelerators[DEFAULT_CALIBRATION_GPU_MODEL]
 
 
 def check_accelerators_form(machine: dict) -> None:
@@ -188,6 +208,35 @@ def build_gpu_to_model(machine: dict) -> dict[int, str | None]:
     return gpu_to_model
 
 
+def _check_calibration_layout(calibration: Path, accelerators: dict) -> None:
+    """Raises `ValueError` for a `calibration` that holds its CUDA terms at its top level: they are
+    one GPU model's, a name in `accelerators`."""
+    misplaced = calibration / CUDA_TERMS_FILE
+    if misplaced.exists():
+        paths = [
+            str(get_gpu_directory(calibration, gpu_model) / CUDA_TERMS_FILE)
+            for gpu_model in accelerators
+        ]
+        raise ValueError(
+            f"{misplaced}: a calibration holds no CUDA terms at its top level, since they are one "
+            f"GPU model's; move the file to that of the GPU model it was measured on: "
+            f"{' or '.join(paths)}"
+        )
+
+
+def _get_card(node: dict, path: Path) -> tuple[int, int]:
+    """(server, `local_index`) of a GPU `node` of the machine profile `path`. Raises `ValueError`
+    for a node that lacks either."""
+    lacking = [key for key in ("server", "local_index") if key not in node]
+    if lacking:
+        raise ValueError(
+            f"{path}/machine.json: GPU node {node['id']} has no {' and no '.join(lacking)}: a "
+            "calibration finds the card of a GPU node by its server and its local_index, the "
+            "card's index on that server in the order of nvidia-smi"
+        )
+    return node["server"], node["local_index"]
+
+
 def _check_gpus_exist(gpus, topology: dict, path: Path) -> None:
     """Raises `ValueError` for `gpus` that `topology`, the profile `path`'s composed for them,
     lacks."""
@@ -216,8 +265,9 @@ class MachineProfile:
         each device that has one, by its name in `machine.accelerators`. Raises `ValueError` for a
         datasheet that holds a memory unit (a unit is measured, so a calibration holds it), that
         holds a kernel gap outside its GPU model's entry or no `machine.accelerators`, as
-        `check_accelerators_form` and `build_gpu_to_model` do, and for a name of `pricers` that
-        `machine.accelerators` lacks; `TypeError` for a pricer that lacks a method
+        `check_accelerators_form` and `build_gpu_to_model` do, for a name of `pricers` that
+        `machine.accelerators` lacks, and for a calibration that holds `cuda_terms.csv` at its top
+        level; `TypeError` for a pricer that lacks a method
         (`check_pricer`)."""
         from .frontend.compute_modeling.pricer import check_pricer
 
@@ -254,6 +304,8 @@ class MachineProfile:
             )
         for gpu_model, pricer in self.pricers.items():
             check_pricer(gpu_model, pricer)
+        for calibration in self.calibrations:
+            _check_calibration_layout(calibration, accelerators)
         units_path = self.calibrated("non_torch_units.json")
         units = json.loads(units_path.read_text(encoding="utf-8")) if units_path else {}
         self.nccl_connect_bytes = None
@@ -284,12 +336,40 @@ class MachineProfile:
     def list_rank_gpu_models(self, gpus) -> list[str]:
         """The GPU model of each rank, rank r on `gpus[r]`, a GPU node id of the machine composed
         for `gpus` (`sim_config`). Raises `ValueError` for a GPU it lacks."""
+        gpu_to_node = self._build_gpu_to_node(gpus)
+        return [gpu_to_node[gpu]["gpu_type"] for gpu in gpus]
+
+    def _build_gpu_to_node(self, gpus) -> dict[int, dict]:
+        """Each GPU node id of the machine composed for `gpus` to its node as the profile declares
+        it, its `gpu_type` the GPU model it has (`build_gpu_to_model`)."""
         gpus = list(gpus)
         machine = self.declared["machine"]
         topology = _composed_topology(machine["topology"], len(gpus))
         _check_gpus_exist(gpus, topology, self.path)
         gpu_to_model = build_gpu_to_model({**machine, "topology": topology})
-        return [gpu_to_model[gpu] for gpu in gpus]
+        return {
+            node["id"]: {**node, "gpu_type": gpu_to_model[node["id"]]}
+            for node in topology["nodes"]
+            if node["type"] == "gpu"
+        }
+
+    def get_rank_cards(self, gpus, rank: int) -> tuple[str, list[int]]:
+        """The GPU model of `rank`, which runs on `gpus[rank]`, and the `local_index` of each card
+        of that GPU model on the rank's server, in rising order, whether or not a rank runs on it.
+        Raises `ValueError` for a `rank` that `gpus` lack."""
+        if not 0 <= rank < len(gpus):
+            raise ValueError(f"rank {rank}: the experiment has ranks 0 to {len(gpus) - 1}")
+        gpu_to_node = self._build_gpu_to_node(gpus)
+        gpu_model = gpu_to_node[gpus[rank]]["gpu_type"]
+        rank_server, _ = _get_card(gpu_to_node[gpus[rank]], self.path)
+        cards = [
+            _get_card(node, self.path)
+            for node in gpu_to_node.values()
+            if node["gpu_type"] == gpu_model
+        ]
+        return gpu_model, sorted(
+            local_index for server, local_index in cards if server == rank_server
+        )
 
     def get_rank_gpu_model(self, gpus) -> str:
         """The one GPU model of the ranks on `gpus` (`list_rank_gpu_models`). Raises `ValueError`
@@ -302,12 +382,16 @@ class MachineProfile:
             )
         return gpu_models[0]
 
-    def calibrated(self, name: str) -> Path | None:
-        """`name` in the first calibration that holds it; None in none."""
-        for calibration in self.calibrations:
-            if (calibration / name).exists():
-                return calibration / name
-        return None
+    def calibrated(self, name: str | Path) -> Path | None:
+        """The file `name`, a path relative to a calibration, in the first calibration
+        that holds it; None in none."""
+        return next(iter(self.list_calibration_files(name)), None)
+
+    def list_calibration_files(self, name: str | Path) -> tuple[Path, ...]:
+        """The file `name`, a path relative to a calibration, of each calibration that holds it, in
+        the order listed."""
+        paths = (calibration / name for calibration in self.calibrations)
+        return tuple(path for path in paths if path.exists())
 
     @classmethod
     def from_path(
@@ -398,8 +482,8 @@ class MachineProfile:
         return {"format": "ultrasim.config.v1", **self.config(), "machine": machine}
 
     def list_profiling_runs(self, gpu_model: str) -> tuple[Path, ...]:
-        """The runs of the profiling table of `gpu_model`, highest precedence first: the runs of
-        `operators/<gpu_model>`, its name in lower case, of each calibration, newest first, the
+        """The runs of the profiling table of `gpu_model`, highest precedence first: the runs of its
+        directory (`get_gpu_directory`) of each calibration, newest first, the
         calibrations in the order listed, then the default calibration's
         (`get_default_calibration_directory`), listed or not. `ProfilingTable.from_run_directories`
         reads them. Empty when no calibration holds the GPU: every op call time is then
@@ -411,7 +495,7 @@ class MachineProfile:
         for calibration in (*self.calibrations, get_default_calibration_directory()):
             if calibration.resolve() not in seen:
                 seen.add(calibration.resolve())
-                runs += list_calibration_runs(calibration / "operators" / gpu_model.lower())
+                runs += list_calibration_runs(get_gpu_directory(calibration, gpu_model))
         return tuple(runs)
 
     def accelerator(self, gpu_model: str) -> dict:
@@ -438,13 +522,14 @@ class MachineProfile:
         return {**declared, "pcie_bytes_per_s": self.declared["pcie_bytes_per_s"]}
 
     def host_profile(self, gpu_model: str):
-        """The `HostProfile` of the ranks on `gpu_model`: the calibration's `host_costs.csv` and
-        `cuda_terms.csv`, the default calibration's for a table no calibration holds. A calibration
-        holds one of each for the machine, so every GPU model reads the same two."""
+        """The `HostProfile` of the ranks on `gpu_model`: each row of the machine's
+        `host_costs.csv` and of the `cuda_terms.csv` of `gpu_model` from the first calibration that
+        holds it, the default calibration's for a row none holds."""
         from .frontend.host_cost import HostProfile
 
         return HostProfile.load(
-            self.calibrated("host_costs.csv"), self.calibrated("cuda_terms.csv")
+            self.list_calibration_files("host_costs.csv"),
+            self.list_calibration_files(get_gpu_directory(Path(), gpu_model) / CUDA_TERMS_FILE),
         )
 
     def build_pricer(self, gpu_model: str, host_profile) -> Pricer:

@@ -90,7 +90,9 @@ def build_aten_operation(name: str, positional: tuple) -> Operation:
 )
 def test_default_calibration_measures_launch(operation):
     calibration = get_default_calibration_directory()
-    profile = HostProfile(calibration / "host_costs.csv", calibration / "cuda_terms.csv")
+    profile = HostProfile(
+        calibration / "host_costs.csv", calibration / "operators" / "h20" / "cuda_terms.csv"
+    )
 
     cost([operation], PricedOpCalls(), profile, "kernel_only")
 
@@ -119,7 +121,9 @@ def test_default_calibration_measures_launch(operation):
 def test_default_calibration_counts_unmeasured_launch(operation):
     # no launch of these ops was measured, so each reads no other op's value
     calibration = get_default_calibration_directory()
-    profile = HostProfile(calibration / "host_costs.csv", calibration / "cuda_terms.csv")
+    profile = HostProfile(
+        calibration / "host_costs.csv", calibration / "operators" / "h20" / "cuda_terms.csv"
+    )
 
     cost([operation], PricedOpCalls(), profile, "kernel_only")
 

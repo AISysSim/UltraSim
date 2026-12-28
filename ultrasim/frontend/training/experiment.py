@@ -153,13 +153,14 @@ def mini_batch_chain(report: dict, engine, batch, profile) -> tuple:
     training rank of the node stepping at once, at the local arm when the node's NUMA node holds
     the ranks' state and the remote arm when not (`does_step_locally`, `offloaded_step_term`), the
     node being the server of `engine.config` that holds the most of its ranks
-    (`busiest_server_ranks`), a term with no count and a phase with no work left out;
-    gradient_zeroing before prepare and gradient_sync after forward_backward, each a mini-batch
-    (megatron-core 0.16.1
-    training.py:1612-1619). The three mini-batch parts are the engine's launches of their traced
-    scopes (`report["mini_batch"]`); a training firing whose report holds no gradient zeroing,
-    gradient sync or optimizer step raises `KeyError`. Host phases are on `train_host`, copies on
-    `train_pcie`, the engine's on its `gpu_set`. An optimizer split between the host and the GPU is
+    (`busiest_server_ranks`), a term with no count and a phase with no work left out, and the CUDA
+    terms of an offloaded optimizer (`list_offloaded_optimizer_terms`) read only where the host
+    steps a share; gradient_zeroing before prepare and gradient_sync after forward_backward, each a
+    mini-batch (megatron-core 0.16.1 training.py:1612-1619). The three mini-batch parts are the
+    engine's launches of their traced scopes (`report["mini_batch"]`); a training firing whose
+    report holds no gradient zeroing, gradient sync or optimizer step raises `KeyError`. Host phases
+    are on `train_host`, copies on `train_pcie`, the engine's on its `gpu_set`. An optimizer split
+    between the host and the GPU is
     refused. Returns `tuple[Phase, ...]`."""
     from ultrasim.frontend.host_cost import Phase, Term
 
@@ -176,10 +177,17 @@ def mini_batch_chain(report: dict, engine, batch, profile) -> tuple:
     mini_batch_s = {
         name: launch["finish_ns"] / 1e9 for name, launch in report["mini_batch"].items()
     }
-    server_ranks = busiest_server_ranks(engine.config, engine.parallelism["world_size"])
-    shard_elements = offloaded_bytes // main_element_bytes
-    local = does_step_locally(server_ranks, shard_elements, profile)
-    elements = shard_elements * mini_batches
+    gradient_copy, cpu_adam, parameter_copy = (), (), ()
+    copied_bytes = offloaded_bytes * mini_batches
+    if copied_bytes:
+        server_ranks = busiest_server_ranks(engine.config, engine.parallelism["world_size"])
+        shard_elements = offloaded_bytes // main_element_bytes
+        local = does_step_locally(server_ranks, shard_elements, profile)
+        adam_term = offloaded_step_term("cpu_adam_step", server_ranks, local)
+        copy_back_term = offloaded_step_term("h2d_pageable_under_adam", server_ranks, local)
+        gradient_copy = (profile.cuda(*copy_term("d2h_pinned", server_ranks), copied_bytes, pcie),)
+        cpu_adam = (profile.cuda(*adam_term, shard_elements * mini_batches, host),)
+        parameter_copy = (profile.cuda(*copy_back_term, copied_bytes, pcie),)
     # under `overlap_grad_reduce` the bucket reduces are launches of the closing micro-batch, each
     # issued at its own host time: the trace owns their issue
     gradient_bytes = 0
@@ -228,24 +236,8 @@ def mini_batch_chain(report: dict, engine, batch, profile) -> tuple:
                 ),
             ),
         ),
-        Phase(
-            "gradient_copy",
-            pcie,
-            (
-                profile.cuda(
-                    *copy_term("d2h_pinned", server_ranks), offloaded_bytes * mini_batches, pcie
-                ),
-            ),
-        ),
-        Phase(
-            "cpu_adam",
-            host,
-            (
-                profile.cuda(
-                    *offloaded_step_term("cpu_adam_step", server_ranks, local), elements, host
-                ),
-            ),
-        ),
+        Phase("gradient_copy", pcie, gradient_copy),
+        Phase("cpu_adam", host, cpu_adam),
         Phase(
             "gpu_optimizer_step",
             gpus,
@@ -258,17 +250,7 @@ def mini_batch_chain(report: dict, engine, batch, profile) -> tuple:
                 ),
             ),
         ),
-        Phase(
-            "parameter_copy",
-            pcie,
-            (
-                profile.cuda(
-                    *offloaded_step_term("h2d_pageable_under_adam", server_ranks, local),
-                    offloaded_bytes * mini_batches,
-                    pcie,
-                ),
-            ),
-        ),
+        Phase("parameter_copy", pcie, parameter_copy),
     ]
     phases = []
     for phase in chain:
@@ -276,6 +258,35 @@ def mini_batch_chain(report: dict, engine, batch, profile) -> tuple:
         if terms:
             phases.append(Phase(phase.name, phase.resource, terms))
     return tuple(phases)
+
+
+def list_offloaded_optimizer_terms(server_ranks: int) -> tuple[str, ...]:
+    """The CUDA terms (`host_cost.CUDA_TERMS`) the chain of an offloaded optimizer reads with
+    `server_ranks` ranks on one server (`mini_batch_chain`)."""
+    copy, _ = copy_term("d2h_pinned", server_ranks)
+    step, _ = offloaded_step_term("cpu_adam_step", server_ranks)
+    return copy, step
+
+
+def list_cuda_terms(experiment, profile) -> tuple[str, ...]:
+    """The CUDA terms (`host_cost.CUDA_TERMS`) a simulation of the experiment's training section
+    reads: those of the recorded step (`operator_cost.RECORDING_CUDA_TERMS`), and, where Megatron's
+    optimizer offloads a share, those of its host step (`list_offloaded_optimizer_terms`), at the
+    ranks a server of the machine `profile` holds. Raises `ValueError` for more ranks on a server
+    than those terms are measured at."""
+    from ultrasim.frontend.operator_cost import RECORDING_CUDA_TERMS
+
+    training = experiment.training
+    if training.engine != "megatron":
+        return RECORDING_CUDA_TERMS
+    offload_fraction, _ = optimizer_placement(training.options, megatron_fields())
+    if not offload_fraction:
+        return RECORDING_CUDA_TERMS
+    with tempfile.TemporaryDirectory() as work:
+        config = Path(work) / "config.json"
+        config.write_text(json.dumps(sim_config(experiment, profile)), encoding="utf-8")
+        server_ranks = busiest_server_ranks(config, len(training.gpus))
+    return (*RECORDING_CUDA_TERMS, *list_offloaded_optimizer_terms(server_ranks))
 
 
 def optimizer_placement(options: dict, fields: dict) -> tuple[float, bool]:

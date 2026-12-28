@@ -6,7 +6,7 @@ and its two subcommands.
 
     ultrasim simulate --input <experiment.yaml> [<experiment.yaml> ...] [--out <dir>]
         [--summary-only] [--slots-per-gpu N] [--max-processes N] [--flows]
-    ultrasim calibrate --type gpu|cpu|cuda [--input <experiment.yaml>] [--out <dir>]
+    ultrasim calibrate --input <experiment.yaml> [--rank N] [--type gpu|cpu] [--out <dir>]
 
 `simulate` runs Experiments through `ultrasim.simulate`, each output directory written —
 `experiment.resolved.yaml`, `metrics.json`, and `breakdown.md` for a serving or training
@@ -145,15 +145,25 @@ def _calibrate(argv: list[str]) -> int:
     )
     parser.add_argument(
         "--type",
-        required=True,
-        choices=("gpu", "cpu", "cuda"),
-        help="gpu: the op calls the calibration lacks; cpu: its host rows; cuda: the "
-        "machine's CUDA terms",
+        choices=calibrate.MEASURED_TYPES,
+        help="gpu: the op calls and the CUDA terms of one GPU model that the calibration lacks; "
+        "cpu: its host rows; unset, gpu, then cpu where the experiment's engine has a driver for "
+        "it",
     )
     parser.add_argument(
         "--input",
         type=Path,
-        help="the Experiment YAML (docs/experiment-yaml.md); cuda: optional",
+        required=True,
+        help="the Experiment YAML (docs/experiment-yaml.md)",
+    )
+    parser.add_argument(
+        "--rank",
+        type=int,
+        default=0,
+        metavar="N",
+        help="gpu: the rank whose GPU model is measured, on the cards of its server that hold "
+        "that GPU model and that this host has; a serving experiment's rank N is the N-th GPU it "
+        "uses",
     )
     parser.add_argument(
         "--out",
@@ -162,29 +172,18 @@ def _calibrate(argv: list[str]) -> int:
         "when unset",
     )
     args = parser.parse_args(argv)
-    if args.input is None and args.type != "cuda":
-        parser.error(f"--type {args.type} needs --input")
     try:
-        experiment = None if args.input is None else _read_experiment(args.input)
+        experiment = _read_experiment(args.input)
         out = calibrate.destination(args.out, experiment)
-        if args.type == "cuda":
-            return calibrate.cuda(out)
         for section in ("serving", "training"):
             if getattr(experiment, section) is not None:
                 require(section)
-        if args.type == "cpu":
-            return calibrate.host(experiment, out)
-        coverage = calibrate.calibrate(experiment, out)
+        return calibrate.measure(experiment, out, args.type, args.rank)
     except ValueError as error:
         print(f"REFUSED {error}", flush=True)
         return 1
     except (MissingExtraError, KernelUnavailableError) as error:
         return _print_unrunnable(error)
-    if coverage.missing_calls:
-        return 1
-    if not coverage.directory_to_profiled_calls:
-        print("COVERED nothing missing, nothing measured", flush=True)
-    return 0
 
 
 def _read_experiment(path: Path):

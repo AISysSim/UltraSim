@@ -312,6 +312,23 @@ def test_mini_batch_chain_launches_each_part_once_a_mini_batch(tmp_path):
     )
 
 
+def test_mini_batch_chain_reads_offload_terms_when_offloaded(tmp_path):
+    engine, profile = create_chain_engine(tmp_path), create_chain_profile(tmp_path)
+
+    # this profile holds none of the terms of an offloaded step at four ranks
+    mini_batch_chain(chain_report, engine, chain_batch, profile)
+    assert profile.unmeasured == set()
+
+    offloaded = dataclasses.replace(engine, optimizer_offload_fraction=1.0)
+    mini_batch_chain(chain_report, offloaded, chain_batch, profile)
+    assert profile.unmeasured == {
+        "cuda numa_capacity rank_pages",
+        "cuda concurrent_copy d2h_pinned_4_gpus",
+        "cuda offloaded_step cpu_adam_step_4_ranks",
+        "cuda offloaded_step h2d_pageable_under_adam_4_ranks",
+    }
+
+
 def test_mini_batch_chain_issues_no_bucket_under_overlap_grad_reduce(tmp_path):
     engine = create_chain_engine(tmp_path, overlap_grad_reduce=True)
 

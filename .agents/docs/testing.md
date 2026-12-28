@@ -31,5 +31,9 @@ test should protect against a meaningful failure mode.
   [`tracing.py`](../../ultrasim/frontend/tracing.py),
   [`symbolic_tracing.py`](../../ultrasim/frontend/symbolic_tracing.py),
   [`compute_capability.py`](../../ultrasim/frontend/compute_capability.py),
+  [`host_cards.py`](../../ultrasim/frontend/host_cards.py),
+  [`host_cost.py`](../../ultrasim/frontend/host_cost.py),
+  [`training/experiment.py`](../../ultrasim/frontend/training/experiment.py),
+  [`host_spans/benchmarks.py`](../../ultrasim/frontend/host_spans/benchmarks.py),
   [`machine_profile.py`](../../ultrasim/machine_profile.py) and the
   [default calibration](../../data/calibrations/h20-node).
