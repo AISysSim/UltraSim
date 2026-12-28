@@ -1,0 +1,148 @@
+{
+  "machine": {
+    "host": {
+      "cpu_class": "amd-epyc-9355",
+      "cpu_vendor": "amd"
+    },
+    "metadata": {
+      "num_nodes": 1,
+      "num_gpus": 6,
+      "num_gpus_per_node": 6,
+      "astra_ns3": {
+        "node_count": 7,
+        "switch_count": 1,
+        "link_count": 6
+      }
+    },
+    "accelerators": {
+      "RTX-PRO-6000-Blackwell-Server": {
+        "peak_tflops_mm": 468,
+        "peak_memory_bandwidth_GBps": 1597,
+        "gpu_memory_bytes": 101976440832,
+        "compute_capability": "12.0",
+        "multiprocessor_count": 188,
+        "graph_kernel_gap_ns": 120.4,
+        "eager_kernel_gap_ns": 1261
+      },
+      "RTX-PRO-6000-Blackwell-Max-Q": {
+        "peak_tflops_mm": 438.9,
+        "peak_memory_bandwidth_GBps": 1792,
+        "gpu_memory_bytes": 101974081536,
+        "compute_capability": "12.0",
+        "multiprocessor_count": 188,
+        "graph_kernel_gap_ns": 110.0,
+        "eager_kernel_gap_ns": 1254
+      }
+    },
+    "topology": {
+      "nodes": [
+        {
+          "id": 0,
+          "type": "gpu",
+          "server": 0,
+          "local_index": 0,
+          "gpu_type": "RTX-PRO-6000-Blackwell-Server"
+        },
+        {
+          "id": 1,
+          "type": "gpu",
+          "server": 0,
+          "local_index": 1,
+          "gpu_type": "RTX-PRO-6000-Blackwell-Server"
+        },
+        {
+          "id": 2,
+          "type": "gpu",
+          "server": 0,
+          "local_index": 2,
+          "gpu_type": "RTX-PRO-6000-Blackwell-Server"
+        },
+        {
+          "id": 3,
+          "type": "gpu",
+          "server": 0,
+          "local_index": 3,
+          "gpu_type": "RTX-PRO-6000-Blackwell-Server"
+        },
+        {
+          "id": 4,
+          "type": "gpu",
+          "server": 0,
+          "local_index": 4,
+          "gpu_type": "RTX-PRO-6000-Blackwell-Max-Q"
+        },
+        {
+          "id": 5,
+          "type": "gpu",
+          "server": 0,
+          "local_index": 5,
+          "gpu_type": "RTX-PRO-6000-Blackwell-Max-Q"
+        },
+        {
+          "id": 6,
+          "type": "leaf_switch",
+          "server": 0,
+          "local_index": 0
+        }
+      ],
+      "switch_ids": [
+        6
+      ],
+      "links": [
+        {
+          "src": 0,
+          "dst": 6,
+          "kind": "gpu-pcie",
+          "bandwidth": "504Gbps",
+          "latency": "383ns"
+        },
+        {
+          "src": 1,
+          "dst": 6,
+          "kind": "gpu-pcie",
+          "bandwidth": "504Gbps",
+          "latency": "383ns"
+        },
+        {
+          "src": 2,
+          "dst": 6,
+          "kind": "gpu-pcie",
+          "bandwidth": "504Gbps",
+          "latency": "383ns"
+        },
+        {
+          "src": 3,
+          "dst": 6,
+          "kind": "gpu-pcie",
+          "bandwidth": "504Gbps",
+          "latency": "383ns"
+        },
+        {
+          "src": 4,
+          "dst": 6,
+          "kind": "gpu-pcie",
+          "bandwidth": "504Gbps",
+          "latency": "383ns"
+        },
+        {
+          "src": 5,
+          "dst": 6,
+          "kind": "gpu-pcie",
+          "bandwidth": "504Gbps",
+          "latency": "383ns"
+        }
+      ]
+    }
+  },
+  "ring_step_same_server_ns": [
+    1000,
+    2500,
+    5700
+  ],
+  "collective_base_latency_same_server_ns": [
+    6600,
+    14000,
+    8400
+  ],
+  "pcie_bytes_per_s": 64000000000
+}
