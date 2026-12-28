@@ -124,7 +124,7 @@ leaf_spine: {bandwidth: 400Gbps, latency: 0.001ms}
 | `gpu_leaf` | The `bandwidth` and the `latency` of a link from a GPU to a leaf. | Required |
 | `leaf_spine` | The `bandwidth` and the `latency` of a link between two switches. | Required, except with no spine |
 | `scale_up` | The `bandwidth` and the `latency` of a link from a GPU to the NVSwitch of its server. | No NVSwitch |
-| `gpu_type` | The GPU type, such as `H20`. Set it for a machine profile. | – |
+| `gpu_type` | The [GPU model](experiment-yaml.md#gpu-models), such as `H20`: one for all servers, or a list with one for each server, such as `[H20, H100]`. Set it when the machine has more than one GPU model. | – |
 
 | Shape | The links from the GPUs to the leaves |
 | --- | --- |

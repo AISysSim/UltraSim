@@ -2,7 +2,6 @@
 # 4 steps of 32 sequences of 2,564 tokens, in micro-batches of 2.
 model: data/models/qwen3_32b.json
 hardware:
-  gpu: H20
   gpus: 16
   machine_profile: data/machine_profiles/h20-4srv-200g
   calibrations: [data/calibrations/h20-node]

@@ -88,7 +88,7 @@ class SimConfig:
     # NCCL's channel count for the node. Declared, the lowering chooses each collective's algorithm
     # and protocol as NCCL's tuner does, from NCCL 2.27.3's tuning tables carried in nccl_tuner.cc
     # and the machine section's own facts (the GPU-switch link's bandwidth and wire delay, the
-    # accelerator's compute capability, the collective tables it names, which price each call);
+    # ranks' GPU model's compute capability, the collective tables it names, which price each call);
     # absent, SimAI's size rule and the ring. The H20 NVSwitch configs declare 32,
     # NCCL_MAX_NCHANNELS.
     nccl_channels: int | None = None
@@ -117,7 +117,8 @@ class SimConfig:
     # launch line sets.
     nccl_env: Mapping | None = None
     # The serving loop's engine instances on this machine (`declarations` in
-    # `ultrasim.frontend.serving.loop`, which validates it); no engine reads it.
+    # `ultrasim.frontend.serving.loop`, which validates it). The lowering reads from it only which
+    # GPUs run a rank, whose GPU model NCCL's tuner reads.
     serving: Mapping | None = None
 
     @classmethod

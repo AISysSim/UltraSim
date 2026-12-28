@@ -7,9 +7,10 @@ A framework chooses its operators from the GPU's compute capability (vLLM its at
 and its FlashAttention version, its fused-MoE kernels their weight layout, Transformer Engine its
 attention backend), read from torch's device properties or from vLLM's platform. A trace of one
 experiment is the same on every host only when that capability is the machine document's
-(`machine.accelerator.compute_capability`), so the frontend sets it for the frameworks before it
-imports them: some read it once, at import. A machine profile refuses a document that declares
-none (`MachineProfile.accelerator`), so no experiment is traced at the host's.
+(`compute_capability` of the ranks' GPU model in `machine.accelerators`), so the frontend sets it
+for the frameworks before it imports them: some read it once, at import. A machine profile refuses a
+document that declares none (`MachineProfile.accelerator`), so no experiment is traced at the
+host's.
 
 A measurement executes kernels on the host's GPU, so it needs the host's capability to be the
 machine's (`check_host_compute_capability`).

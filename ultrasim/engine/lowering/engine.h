@@ -208,7 +208,7 @@ struct NcclTuner {
   int64_t channels = 0;
   double bw_intra_gbps = 0;
   int64_t compute_capability =
-      0;  // the machine file's accelerator row, 9.0 -> 90
+      0;  // of the ranks' GPU model in the machine document, 9.0 -> 90
   // One ring step's wire latency through the fabric (two hops of the GPU-switch
   // link's wire delay), which the engine charges itself: the ring rows it takes
   // from the tables are hwLat[NVLINK][Ring] less this.

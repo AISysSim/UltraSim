@@ -237,8 +237,8 @@ def mesh_machine(
     compute_capability: str = "9.0",
 ) -> dict:
     """A machine section of GPUs only, one `gpu-gpu` wire a pair; GPU g on server
-    `gpu_servers[g]`, every GPU on server 0 when None; its `accelerator` holds
-    `compute_capability`."""
+    `gpu_servers[g]`, every GPU on server 0 when None; its `accelerators` hold one GPU
+    model, the H20, with `compute_capability`."""
     gpu_servers = [0] * gpu_count if gpu_servers is None else list(gpu_servers)
     nodes = [{"id": gpu, "type": "gpu", "server": gpu_servers[gpu]} for gpu in range(gpu_count)]
     links = [
@@ -248,7 +248,7 @@ def mesh_machine(
     ]
     return {
         "topology": {"nodes": nodes, "switch_ids": [], "links": links},
-        "accelerator": {"compute_capability": compute_capability},
+        "accelerators": {"H20": {"compute_capability": compute_capability}},
     }
 
 
@@ -265,7 +265,7 @@ def clos_machine(
 ) -> dict:
     """A machine section of `leaf_count` leaves of `gpus_per_leaf` GPUs and one spine, every switch
     a `switch_type`: each leaf's GPUs one server, GPUs numbered first, then the leaves, then the
-    spine; its `accelerator` holds `compute_capability`."""
+    spine; its `accelerators` hold one GPU model, the H20, with `compute_capability`."""
     gpu_count = leaf_count * gpus_per_leaf
     leaves = tuple(range(gpu_count, gpu_count + leaf_count))
     spine = gpu_count + leaf_count
@@ -280,7 +280,7 @@ def clos_machine(
     ]
     return {
         "topology": {"nodes": nodes, "switch_ids": [*leaves, spine], "links": links},
-        "accelerator": {"compute_capability": compute_capability},
+        "accelerators": {"H20": {"compute_capability": compute_capability}},
     }
 
 
@@ -289,8 +289,8 @@ def nvswitch_machine(
 ) -> dict:
     """A machine section of `server_count` servers sharing `gpu_count` GPUs evenly: each server's
     GPUs on its own NVSwitch (3,600 Gb/s, 200 ns) and every GPU on one leaf (400 Gb/s, 500 ns);
-    GPUs first, then the NVSwitches, then the leaf. Its `accelerator` holds `compute_capability`,
-    which NCCL's tuner reads."""
+    GPUs first, then the NVSwitches, then the leaf. Its `accelerators` hold one GPU model,
+    the H20, with `compute_capability`, which NCCL's tuner reads."""
     gpus_per_server = gpu_count // server_count
     nvswitches = [gpu_count + server for server in range(server_count)]
     leaf = gpu_count + server_count
@@ -309,7 +309,7 @@ def nvswitch_machine(
     links += [_link(gpu, leaf, "gpu-leaf", "400Gbps", "500ns") for gpu in range(gpu_count)]
     return {
         "topology": {"nodes": nodes, "switch_ids": [*nvswitches, leaf], "links": links},
-        "accelerator": {"compute_capability": compute_capability},
+        "accelerators": {"H20": {"compute_capability": compute_capability}},
     }
 
 
@@ -327,7 +327,7 @@ def nic_machine(*, compute_capability: str = "9.0") -> dict:
     """The eight-GPU two-server machine section whose GPUs declare `nic.pix` and `nic.home`: a
     server's GPUs 0, 1 on leaf 10 (12 on the second server) and 2, 3 on leaf 11 (13), spine 14,
     NVSwitches 8 and 9; GPUs 0 and 3 of a server are PIX, GPU 1's home is GPU 3 and GPU 2's
-    GPU 0; its `accelerator` holds `compute_capability`."""
+    GPU 0; its `accelerators` hold one GPU model, the H20, with `compute_capability`."""
     nodes = []
     for gpu in range(8):
         first = gpu // 4 * 4
@@ -350,7 +350,7 @@ def nic_machine(*, compute_capability: str = "9.0") -> dict:
             "switch_ids": [8, 9, 10, 11, 12, 13, _NIC_SPINE],
             "links": links,
         },
-        "accelerator": {"compute_capability": compute_capability},
+        "accelerators": {"H20": {"compute_capability": compute_capability}},
     }
 
 
@@ -389,7 +389,8 @@ def sim_config_file(
     return path
 
 
-# The H20's datasheet, written out here so no builder reads a shipped machine profile.
+# The H20's entry of `machine.accelerators`, written out here so no builder reads a shipped machine
+# profile.
 h20_accelerator = {
     "peak_tflops_mm": 148,
     "peak_tflops_math": 44,
@@ -397,6 +398,8 @@ h20_accelerator = {
     "peak_tflops_mm_fp8": 296,
     "gpu_memory_bytes": 102010781696,
     "multiprocessor_count": 78,
+    "graph_kernel_gap_ns": 50.0,
+    "eager_kernel_gap_ns": 1000.0,
 }
 
 
@@ -405,7 +408,8 @@ def machine_profile_dir(
     *,
     gpu_count: int = 2,
     server_count: int = 1,
-    accelerator: Mapping | None = None,
+    accelerators: Mapping[str, Mapping] | None = None,
+    gpu_types: Sequence[str | None] | None = None,
     switch_server: int | None = 0,
     units: Mapping | None = None,
     compute_capability: str = "9.0",
@@ -413,25 +417,29 @@ def machine_profile_dir(
     roce_switch: bool = False,
 ) -> Path:
     """`tmp_path`/machine_profile, a machine profile directory: its `machine.json` declares
-    `gpu_count` H20 GPUs shared evenly by `server_count` servers, GPUs first, then one NVSwitch a
+    `gpu_count` GPUs shared evenly by `server_count` servers, GPUs first, then one NVSwitch a
     server, `gpu_link_count` parallel `gpu-nvswitch` links between each GPU and its switch, its
-    `metadata` (with `astra_ns3`), `accelerator` (the H20's datasheet when None) with
-    `compute_capability` first, so an `accelerator` that holds one overrides it, the payload MTU and
-    the three profile keys. With one server, its switch names `switch_server` as its server, none
-    when None (a switch every composed copy shares, so composed servers reach each other); with
-    more, each switch names its own. `units`, top-level keys written into the profile itself, such
-    as the memory units a machine profile refuses. `roce_switch` adds one RoCE switch after the
-    NVSwitches, every GPU linked to it (400 Gb/s, 500 ns), as a real node's machine profile has:
-    a simulation's switch ports take their buffer from a switch that sends PFC, which an NVSwitch
-    does not, so a machine whose only switch is an NVSwitch is refused at launch."""
+    `metadata` (with `astra_ns3`), `accelerators` (the H20's entry alone when None), each entry with
+    `compute_capability` first, so an entry that holds one overrides it, the payload MTU and
+    `pcie_bytes_per_s`. GPU g's node names the GPU model `gpu_types[g]`, none where it is None;
+    every node names the first entry when `gpu_types` is None. With one server, its switch names
+    `switch_server` as its server, none when None (a switch every composed copy shares, so composed
+    servers reach each other); with more, each switch names its own. `units`, top-level keys written
+    into the profile itself, such as the memory units a machine profile refuses. `roce_switch` adds
+    one RoCE switch after the NVSwitches, every GPU linked to it (400 Gb/s, 500 ns), as a real
+    node's machine profile has: a simulation's switch ports take their buffer from a switch that
+    sends PFC, which an NVSwitch does not, so a machine whose only switch is an NVSwitch is refused
+    at launch."""
     gpus_per_server = gpu_count // server_count
+    accelerators = {"H20": h20_accelerator} if accelerators is None else accelerators
+    gpu_types = [next(iter(accelerators))] * gpu_count if gpu_types is None else gpu_types
     nodes = [
         {
             "id": gpu,
             "type": "gpu",
             "server": gpu // gpus_per_server,
             "local_index": gpu % gpus_per_server,
-            "gpu_type": "H20",
+            **({} if gpu_types[gpu] is None else {"gpu_type": gpu_types[gpu]}),
         }
         for gpu in range(gpu_count)
     ]
@@ -463,9 +471,9 @@ def machine_profile_dir(
                 "link_count": len(links),
             },
         },
-        "accelerator": {
-            "compute_capability": compute_capability,
-            **(h20_accelerator if accelerator is None else accelerator),
+        "accelerators": {
+            gpu_model: {"compute_capability": compute_capability, **accelerator}
+            for gpu_model, accelerator in accelerators.items()
         },
         "topology": {
             "nodes": nodes + switches,
@@ -476,8 +484,6 @@ def machine_profile_dir(
     declared = {
         "machine": machine,
         "payload_mtu_bytes": 4096,
-        "graph_kernel_gap_ns": 50.0,
-        "eager_kernel_gap_ns": 1000.0,
         "pcie_bytes_per_s": 64_000_000_000,
         **(units or {}),
     }
@@ -544,7 +550,7 @@ def serving_mapping(instances: Sequence[Mapping], *, options: Mapping | None = N
     serving["instances"] = [dict(instance) for instance in instances]
     return {
         "model": "tiny_model",
-        "hardware": {"gpu": "H20", "gpus": len(gpus)},
+        "hardware": {"gpus": len(gpus)},
         "serving": serving,
         "workload": {"file": "workload.json"},
     }
@@ -1202,7 +1208,8 @@ def fake_calibration(data_directory: Path) -> None:
     )
     profile = Path(data_directory) / "machine_profiles" / "h20-node"
     profile.mkdir(parents=True, exist_ok=True)
-    declared = {"machine": {"accelerator": {"compute_capability": "9.0", **h20_accelerator}}}
+    accelerators = {"H20": {"compute_capability": "9.0", **h20_accelerator}}
+    declared = {"machine": {"accelerators": accelerators}}
     (profile / "machine.json").write_text(json.dumps(declared), encoding="utf-8")
 
 

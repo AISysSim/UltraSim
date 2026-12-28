@@ -41,6 +41,7 @@ from ultrasim.engine.config.topology import (
 )
 from ultrasim.engine.simulation.launch import MSKEngine
 from ultrasim.engine.simulation.sim_timeline import SimTimeline
+from ultrasim.machine_profile import build_gpu_to_model
 from ultrasim.paths import data_dir
 
 from . import library
@@ -495,28 +496,52 @@ def _switch_memory(config, books, node_count) -> SwitchMemoryDeclaration | None:
     )
 
 
+def _get_rank_compute_capability(
+    config: SimConfig, document: PhysicalTopologyDocument | None
+) -> int:
+    """The compute capability ("9.0" -> 90) of the one GPU model the simulation's ranks are on, from
+    the machine document's `accelerators`: the GPUs of the `serving` section's instances where the
+    config holds one, since a serving machine may have GPUs no instance uses, else every GPU.
+    Refuses ranks on several GPU models, and a GPU model that declares none."""
+    if document is None:
+        raise ProgramError("the NCCL tuner reads the machine document; none is declared")
+    machine = json.loads(document.text)
+    gpu_to_model = build_gpu_to_model(machine)
+    gpus = gpu_to_model
+    if config.serving is not None:
+        gpus = [gpu for instance in config.serving["instances"] for gpu in instance["gpus"]]
+    gpu_model, *others = dict.fromkeys(gpu_to_model[gpu] for gpu in gpus)
+    if others:
+        raise ProgramError(
+            f"the NCCL tuner reads one GPU model's compute_capability; the ranks are on several "
+            f"GPU models {[gpu_model, *others]}: remove nccl_channels, or put the ranks on one"
+        )
+    accelerator = machine.get("accelerators", {}).get(gpu_model, {})
+    if "compute_capability" not in accelerator:
+        raise ProgramError(
+            "the NCCL tuner reads compute_capability of the ranks' GPU model in the machine "
+            "document's accelerators; none is declared"
+        )
+    major, minor = str(accelerator["compute_capability"]).split(".")
+    return int(major) * 10 + int(minor)
+
+
 def _nccl_tuner_words(config: SimConfig, document: PhysicalTopologyDocument | None) -> np.ndarray:
     """The words NCCL's tuner reads, in the order `decode_tuner` takes them: the node's channel
-    count, the NVLink bandwidth a GPU in GB/s x 1e6 (the first scale-up link's), the accelerator's
-    compute capability ("9.0" -> 90), one ring step's wire latency, two hops of that link, whether
-    NVLS may be chosen, and the payload MTU and data header bytes; then the multi-node facts (the
-    coll channel count, the host's CPU vendor, the ring and the tree graph as five words each, 0
-    for one undeclared), the launch environment's enable masks, an (algorithm, protocol) bit pair
-    a function of `NCCL_FUNCTIONS`, one ring step's wire latency across servers, two hops of
-    the first scale-out link (0 for a machine with none), 1 where the config declares its own
-    ring rows (`does_declare_ring_rows`), which then price the ring steps, and the ring and the tree
-    graph's `latency_inter_us` in us x 1e6. Refuses a machine whose `collective_library` is none
-    of `NCCL_TUNER_LIBRARIES`."""
+    count, the NVLink bandwidth a GPU in GB/s x 1e6 (the first scale-up link's), the ranks' compute
+    capability (`_get_rank_compute_capability`), one ring step's wire latency, two hops of that
+    link, whether NVLS may be chosen, and the payload MTU and data header bytes; then the multi-node
+    facts (the coll channel count, the host's CPU vendor, the ring and the tree graph as five words
+    each, 0 for one undeclared), the launch environment's enable masks, an (algorithm, protocol) bit
+    pair a function of `NCCL_FUNCTIONS`, one ring step's wire latency across servers, two hops of
+    the first scale-out link (0 for a machine with none), 1 where the config declares its own ring
+    rows (`does_declare_ring_rows`), which then price the ring steps, and the ring and the tree
+    graph's `latency_inter_us` in us x 1e6. Refuses a machine whose `collective_library` is none of
+    `NCCL_TUNER_LIBRARIES`."""
     if config.nccl_channels is None:
         return _EMPTY
     _require_tuned_library(document)
-    accelerator = {} if document is None else json.loads(document.text).get("accelerator", {})
-    if "compute_capability" not in accelerator:
-        raise ProgramError(
-            "the NCCL tuner reads the machine document's accelerator compute_capability; none is "
-            "declared"
-        )
-    major, minor = str(accelerator["compute_capability"]).split(".")
+    compute_capability = _get_rank_compute_capability(config, document)
     scale_up_links = np.flatnonzero(document.link_columns[library.LINK_SCALE_UP])
     if scale_up_links.size == 0:
         raise ProgramError(
@@ -537,7 +562,7 @@ def _nccl_tuner_words(config: SimConfig, document: PhysicalTopologyDocument | No
         [
             config.nccl_channels,
             bandwidth_gbs_scaled,
-            int(major) * 10 + int(minor),
+            compute_capability,
             step_link_latency_ns,
             config.nccl_nvls_enabled,
             config.payload_mtu_bytes,

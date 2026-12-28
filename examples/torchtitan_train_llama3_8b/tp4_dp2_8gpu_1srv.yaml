@@ -2,7 +2,6 @@
 # over 4 GPUs and FSDP over 2 groups.
 model: llama3/8B
 hardware:
-  gpu: H20
   gpus: 8
   machine_profile: data/machine_profiles/h20-node
   calibrations: [data/calibrations/h20-node]

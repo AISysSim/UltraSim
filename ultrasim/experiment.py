@@ -27,20 +27,20 @@ from pathlib import Path
 
 import yaml
 
+from .machine_profile import check_accelerators_form
+
 experiment_kinds = ("serving", "training", "chakra_et", "simai")
 
 
 @dataclass(frozen=True)
 class Hardware:
-    """A serving or training experiment's: `gpu`, `gpus`; `machine_profile`, the machine's datasheet
+    """A serving or training experiment's: `gpus`; `machine_profile`, the machine's datasheet
     directory; `calibrations`, the directories of points measured on it
     (`ultrasim.machine_profile`), read before the default calibration. A chakra_et or simai
-    experiment's: `machine`, the machine section (`topology` and, where declared, `accelerator` and
+    experiment's: `machine`, the machine section (`topology` and, where declared, `accelerators` and
     `collective_tables`); `network`, `SimConfig`'s network settings by their own names
     (`network_keys`), an unset one taking `SimConfig`'s default."""
 
-    gpu: str | None = None
-    """The GPU type (serving or training)."""
     gpus: int | None = None
     """The count of GPUs the experiment uses (serving or training)."""
     machine_profile: Path | None = None
@@ -189,6 +189,14 @@ class Experiment:
         """The one of `experiment_kinds` the experiment declares."""
         return next(kind for kind in experiment_kinds if getattr(self, kind) is not None)
 
+    @property
+    def rank_gpus(self) -> tuple[int, ...]:
+        """The GPU node of each rank of a serving or training experiment, in rank order:
+        `training.gpus`, or the GPUs of each serving instance in turn."""
+        if self.training is not None:
+            return self.training.gpus
+        return tuple(gpu for instance in self.serving.instances for gpu in instance.gpus)
+
     @classmethod
     def from_yaml(cls, path, overrides=()) -> Experiment:
         """The Experiment the YAML file at `path` declares. `overrides` is a sequence of
@@ -244,19 +252,7 @@ class Experiment:
             required=("model", "hardware", "workload", kinds[0]),
             optional=("memory", "sweep"),
         )
-        hardware = checked(
-            "hardware",
-            top["hardware"],
-            required=("gpu", "gpus"),
-            optional=("machine_profile", "calibrations"),
-        )
-        calibrations = hardware.get("calibrations") or []
-        if not isinstance(calibrations, list) or not all(
-            isinstance(calibration, str) for calibration in calibrations
-        ):
-            raise ValueError(
-                f"hardware.calibrations is a list of calibration directories, not {calibrations!r}"
-            )
+        hardware = framework_hardware_from_dict(top["hardware"])
         serving = training = None
         if top.get("training") is not None:
             training = training_from_dict(top["training"])
@@ -269,7 +265,6 @@ class Experiment:
         if clients is not None and (type(clients) is not int or clients < 1):
             raise ValueError(f"workload.clients is a count of 1 or more, not {clients!r}")
         workload = Workload(Path(declared["file"]), dict(declared.get("sampling", {})), clients)
-        profile = hardware.get("machine_profile")
         memory = Memory(
             **checked(
                 "memory",
@@ -280,12 +275,7 @@ class Experiment:
         )
         return cls(
             model=str(top["model"]),
-            hardware=Hardware(
-                hardware["gpu"],
-                hardware["gpus"],
-                None if profile is None else Path(profile),
-                tuple(Path(calibration) for calibration in calibrations),
-            ),
+            hardware=hardware,
             workload=workload,
             serving=serving,
             training=training,
@@ -300,7 +290,7 @@ class Experiment:
             return chakra_et_to_dict(self)
         if self.simai is not None:
             return simai_to_dict(self)
-        hardware = {"gpu": self.hardware.gpu, "gpus": self.hardware.gpus}
+        hardware = {"gpus": self.hardware.gpus}
         if self.hardware.machine_profile is not None:
             hardware["machine_profile"] = str(self.hardware.machine_profile)
         if self.hardware.calibrations:
@@ -367,10 +357,41 @@ def build_hardware_config(hardware: Hardware) -> dict:
     return {"format": config_format, "machine": machine, **hardware.network}
 
 
+def framework_hardware_from_dict(declared) -> Hardware:
+    if isinstance(declared, dict) and "gpu" in declared:
+        raise ValueError(
+            "hardware.gpu is not a field, remove the line: the machine profile's GPU nodes name "
+            "their GPU model (gpu_type)"
+        )
+    declared = checked(
+        "hardware",
+        declared,
+        required=("gpus",),
+        optional=("machine_profile", "calibrations"),
+    )
+    calibrations = declared.get("calibrations") or []
+    if not isinstance(calibrations, list) or not all(
+        isinstance(calibration, str) for calibration in calibrations
+    ):
+        raise ValueError(
+            f"hardware.calibrations is a list of calibration directories, not {calibrations!r}"
+        )
+    profile = declared.get("machine_profile")
+    return Hardware(
+        gpus=declared["gpus"],
+        machine_profile=None if profile is None else Path(profile),
+        calibrations=tuple(Path(calibration) for calibration in calibrations),
+    )
+
+
 def trace_hardware_from_dict(declared) -> Hardware:
     declared = checked("hardware", declared, required=("machine",), optional=("network",))
     if not isinstance(declared["machine"], dict):
         raise ValueError(f"hardware.machine is a mapping, not {declared['machine']!r}")
+    try:
+        check_accelerators_form(declared["machine"])
+    except ValueError as error:
+        raise ValueError(f"hardware.{error}") from error
     network = checked(
         "hardware.network", declared.get("network") or {}, required=(), optional=network_keys()
     )

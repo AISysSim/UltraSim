@@ -23,14 +23,18 @@
       "nccl": "h20e_sxm/nccl/2.27.3",
       "vllm": "h100_sxm/vllm/0.19.0"
     },
-    "accelerator": {
-      "peak_tflops_mm": 148,
-      "peak_tflops_math": 44,
-      "peak_memory_bandwidth_GBps": 4000,
-      "peak_tflops_mm_fp8": 296,
-      "gpu_memory_bytes": 102010781696,
-      "compute_capability": "9.0",
-      "multiprocessor_count": 78
+    "accelerators": {
+      "H20": {
+        "peak_tflops_mm": 148,
+        "peak_tflops_math": 44,
+        "peak_memory_bandwidth_GBps": 4000,
+        "peak_tflops_mm_fp8": 296,
+        "gpu_memory_bytes": 102010781696,
+        "compute_capability": "9.0",
+        "multiprocessor_count": 78,
+        "graph_kernel_gap_ns": 47.36,
+        "eager_kernel_gap_ns": 1077.2
+      }
     },
     "topology": {
       "nodes": [
@@ -241,7 +245,5 @@
   "payload_mtu_bytes": 4096,
   "nccl_channels": 32,
   "nccl_nvls_enabled": false,
-  "graph_kernel_gap_ns": 47.36,
-  "eager_kernel_gap_ns": 1077.2,
   "pcie_bytes_per_s": 64000000000
 }

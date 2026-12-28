@@ -14,7 +14,7 @@ pytestmark = pytest.mark.cpu_only
 def _build_experiment(options: dict) -> dict:
     return {
         "model": "llama3/8B",
-        "hardware": {"gpu": "H20", "gpus": 8, "machine_profile": "data/machine_profiles/h20-node"},
+        "hardware": {"gpus": 8, "machine_profile": "data/machine_profiles/h20-node"},
         "training": {"engine": "torchtitan", "options": options, "gpus": list(range(8))},
         "workload": {"file": "examples/workloads/train_1024_4.json"},
     }

@@ -147,7 +147,7 @@ def test_machine_profile_dir_loads(tmp_path):
     composed = SimConfig.from_dict(shared.sim_config([0, 1, 2, 3]), tmp_path / "config.json")
 
     assert profile.nccl_connect_bytes == {2: 100}
-    assert profile.accelerator()["compute_capability"] == "9.0"
+    assert profile.accelerator("H20")["compute_capability"] == "9.0"
     assert (one_server.physical_topology.gpu_count, composed.physical_topology.gpu_count) == (2, 4)
     with pytest.raises(ValueError):
         MachineProfile.from_path(

@@ -1,7 +1,6 @@
 # The quick-start sweep: tp1_1gpu_1srv.yaml at two values of vLLM's max_num_seqs.
 model: data/models/qwen3_8b.json
 hardware:
-  gpu: H20
   gpus: 8
   machine_profile: data/machine_profiles/h20-node
   calibrations: [data/calibrations/h20-node]

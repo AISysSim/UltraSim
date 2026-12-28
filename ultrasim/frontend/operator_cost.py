@@ -87,8 +87,8 @@ class GpuPricer:
         return ms
 
 
-def build_recording_pricer(profile, gpu: str) -> RecordingOpCallPricer:
-    """The pricer of a recording on the machine `profile`'s GPU type `gpu`: the GPU's profiling
+def build_recording_pricer(profile, gpu_model: str) -> RecordingOpCallPricer:
+    """The pricer of a recording on the machine `profile`'s `gpu_model`: its profiling
     table (`MachineProfile.list_profiling_runs`), else the default calibration's at its GPU's peaks
     (`machine_profile.list_default_calibration_runs`)."""
     from ultrasim.frontend.compute_modeling.pricing import ProfilingTable
@@ -97,7 +97,7 @@ def build_recording_pricer(profile, gpu: str) -> RecordingOpCallPricer:
         read_default_calibration_accelerator,
     )
 
-    runs = profile.list_profiling_runs(gpu)
+    runs = profile.list_profiling_runs(gpu_model)
     default_accelerator = None
     if not runs:
         runs, default_accelerator = (
@@ -105,7 +105,8 @@ def build_recording_pricer(profile, gpu: str) -> RecordingOpCallPricer:
             read_default_calibration_accelerator(),
         )
     table = ProfilingTable.from_run_directories(runs)
-    return RecordingOpCallPricer(OpCallPricer(table, profile.accelerator(), default_accelerator))
+    accelerator = profile.accelerator(gpu_model)
+    return RecordingOpCallPricer(OpCallPricer(table, accelerator, default_accelerator))
 
 
 def cost(
