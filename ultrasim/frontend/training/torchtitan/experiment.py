@@ -65,6 +65,7 @@ def run_torchtitan_training(experiment, profile, out: Path, launcher) -> dict:
     `metrics.json` and `breakdown.md`. Needs torchtitan, torch and a GPU. Raises `ValueError` as
     `build_step_job` and `step.build_trainer` do."""
     from ultrasim.engine import run_resolved
+    from ultrasim.engine.simulation.report import format_device_section
     from ultrasim.frontend.tracing import Tracing
     from ultrasim.frontend.training.experiment import sim_config
 
@@ -98,6 +99,9 @@ def run_torchtitan_training(experiment, profile, out: Path, launcher) -> dict:
     }
     (out / "metrics.json").write_text(json.dumps(metrics, indent=1) + "\n", encoding="utf-8")
     (out / "breakdown.md").write_text(
-        firing_table(metrics["firings"]) + traces.memory_section, encoding="utf-8"
+        firing_table(metrics["firings"])
+        + traces.memory_section
+        + format_device_section(metrics["devices"]),
+        encoding="utf-8",
     )
     return metrics

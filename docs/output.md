@@ -42,9 +42,9 @@ A row of `timeline.jsonl` has `arrival_ns`, `queued_ns`, `first_scheduled_ns`, `
 | `train_step_s` | The time of one training step: every optimizer step of the workload. |
 | `model_flops` | The FLOPs of the forward and backward passes on all training GPUs, over every optimizer step of the workload, without the operations that activation recomputation runs again. |
 | `hardware_flops` | As `model_flops`, with the operations that activation recomputation runs again. |
-| `peak_flops_per_s` | The 16-bit dense matrix-multiply peak of one GPU: `peak_tflops_mm` of its [GPU model](experiment-yaml.md#gpu-models) x 1e12. |
-| `mfu` | Model FLOPs utilization: `model_flops` / (`peak_flops_per_s` x count of training GPUs x `train_step_s`). |
-| `hfu` | Hardware FLOPs utilization: `hardware_flops` / (`peak_flops_per_s` x count of training GPUs x `train_step_s`). |
+| `peak_flops_per_s` | The 16-bit dense matrix-multiply peak of the GPU of rank 0: `peak_tflops_mm` of its [GPU model](experiment-yaml.md#gpu-models) x 1e12. |
+| `mfu` | Model FLOPs utilization: `model_flops` / (the sum of the peaks of all training GPUs x `train_step_s`). |
+| `hfu` | Hardware FLOPs utilization: `hardware_flops` / (the sum of the peaks of all training GPUs x `train_step_s`). |
 
 Only Megatron training writes `model_flops`, `hardware_flops`, `peak_flops_per_s`, `mfu` and `hfu`. torchtitan,
 serving and the other workload sources write none of them.
@@ -110,7 +110,8 @@ gap. Collectives are not in the operator times or in the compute-kernel time.
 
 ### Memory
 
-Training, serving and traced PyTorch code report the GPU memory of one rank.
+Training, serving and traced PyTorch code report the GPU memory of one rank, on the GPU model of rank 0.
+Training and traced PyTorch code also report the memory of each [GPU model](#gpu-models).
 
 | Metric | Description |
 | --- | --- |
@@ -120,6 +121,25 @@ Training, serving and traced PyTorch code report the GPU memory of one rank.
 | `memory_fit` | `ok`, `at_risk` (the headroom is below 10 % of the peak without the KV cache) or `out_of_memory`. |
 | `kv_block_count` | For serving, the count of KV cache blocks. |
 
+### GPU models
+
+Training and traced PyTorch code write `devices` to `metrics.json`. It has one entry for each
+[GPU model](experiment-yaml.md#gpu-models) that has a rank, under the name of the GPU model. `breakdown.md` holds
+the same values as a table under the heading `## GPU models`.
+
+| Field | Description |
+| --- | --- |
+| `ranks` | The ranks on this GPU model. |
+| `compute_s` | The time in GPU computation of each of those ranks, in the same order. |
+| `peak_flops_per_s` | The 16-bit dense matrix-multiply peak of one GPU. |
+| `peak_memory_bytes` | The peak memory that PyTorch uses on one GPU. |
+| `memory_capacity_bytes` | The memory of one GPU: its `gpu_memory_bytes`. |
+| `memory_fit` | As [`memory_fit`](#memory), for this GPU model. |
+| `label_to_time_fraction` | As [`label_to_time_fraction`](#how-much-was-measured), for this GPU model. |
+
+The same metrics outside `devices` describe rank 0. For a training experiment, the command prints one more line for
+each GPU model whose `memory_fit` is not `ok`.
+
 ### How much was measured
 
 UltraSim predicts the time of each GPU operation from a [calibration](calibration.md). It estimates the operations
@@ -128,9 +148,9 @@ yours, the pricer gives the operation times in the place of UltraSim.
 
 | Metric | Description |
 | --- | --- |
-| `calibrated` | `false` when there is no measurement for the GPU model. |
-| `unmeasured_points` | The count of values that the simulation estimated. |
-| `label_to_time_fraction` | The share of the device time from each source below. |
+| `calibrated` | `false` when a GPU model that has a rank has no measurement. |
+| `unmeasured_points` | The count of values that the simulation estimated. A value of a GPU model counts once for each GPU model that has a rank. A value of the machine, such as a host cost, counts once. |
+| `label_to_time_fraction` | The share of the device time of rank 0 from each source below. |
 
 | Source | Description |
 | --- | --- |
@@ -145,7 +165,7 @@ yours, the pricer gives the operation times in the place of UltraSim.
 `measured` and `interpolated` are measurements. `custom` is neither a measurement nor an estimate of UltraSim.
 The others are estimates.
 
-With a pricer of yours, `calibrated` still describes the GPU of the machine profile. `unmeasured_points` counts
+With a pricer of yours, `calibrated` still describes the GPU models of the machine profile. `unmeasured_points` counts
 nothing that the pricer returned. It counts only the values that UltraSim estimated: the rest of the host time and
 the memory of the process beyond its tensors.
 

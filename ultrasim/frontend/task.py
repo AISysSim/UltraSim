@@ -6,6 +6,7 @@ terms."""
 
 from __future__ import annotations
 
+import json
 import time
 from collections import Counter
 from collections.abc import Mapping
@@ -15,6 +16,11 @@ from pathlib import Path
 from typing import Protocol, TypeVar
 
 from ultrasim.engine.lowering.op_graph import OpGraphBytes, read_op_graph
+from ultrasim.frontend.compute_modeling.pricing import (
+    DevicePricing,
+    build_pricing_report,
+    calculate_label_fractions,
+)
 from ultrasim.frontend.host_cost import Phase
 
 Work = TypeVar("Work", contravariant=True)
@@ -74,10 +80,8 @@ class SimCall:
 @dataclass(frozen=True)
 class TaskResult:
     """One `Task.run` call's work: its chain of phases, each on one resource; the simulation calls
-    its framework step charges, each once with its uses; the pricer of its op calls (None: it
-    prices none); the host profile it read (None: it reads none); and the device ms priced at each
-    pricing label (`label_to_ms`), each price counted as many times as the work runs it, so the ms
-    at a label is the device time that label contributed. A Megatron training firing also carries
+    its framework step charges, each once with its uses; and how it was priced on each GPU model of
+    its ranks, rank 0's first (`gpu_model_to_pricing`). A Megatron training firing also carries
     the traced rank's recorded FLOPs over its forward and backward passes, with the operations run
     again inside activation recomputation (`rank_hardware_flops`) and without them
     (`rank_model_flops`), and that rank's device ms by operator name (`operator_to_ms`), the closing
@@ -85,9 +89,7 @@ class TaskResult:
 
     phases: tuple[Phase, ...]
     sim_calls: tuple[SimCall, ...]
-    pricer: object | None
-    host_profile: object | None
-    label_to_ms: Mapping[str, float]
+    gpu_model_to_pricing: Mapping[str, DevicePricing]
     rank_hardware_flops: int = 0
     rank_model_flops: int = 0
     operator_to_ms: Mapping[str, float] = field(default_factory=dict)
@@ -216,6 +218,39 @@ def firing_metrics(result: TaskResult) -> dict:
     }
 
 
+def calculate_rank_compute_s(result: TaskResult, world_size: int) -> list[float]:
+    """The seconds each of the `world_size` ranks' GPU kernels take over `result`'s engine launches,
+    as `firing_metrics` gives rank 0's: its simulation calls must hold their `workload`."""
+    rank_compute_s = [0.0] * world_size
+    for call in result.sim_calls:
+        graph = read_op_graph(call.workload)
+        for rank in range(world_size):
+            rank_compute_s[rank] += graph.gpu_compute_ns(rank) / 1e9 * call.uses
+    return rank_compute_s
+
+
+def report_device(
+    ranks: list[int],
+    compute_s: list[float],
+    accelerator: Mapping,
+    memory: Mapping,
+    label_to_ms: Mapping[str, float],
+) -> dict:
+    """The entry of `metrics["devices"]` of a GPU model: its `ranks`, the seconds each one's GPU
+    kernels take (`compute_s`), the peaks and the memory of its datasheet `accelerator`, the
+    memory metrics of one of its ranks (`memory.report_memory`) and the share of its device time at
+    each pricing label (`label_to_ms`)."""
+    return {
+        "ranks": ranks,
+        "compute_s": compute_s,
+        "peak_flops_per_s": accelerator["peak_tflops_mm"] * 1e12,
+        "peak_memory_bytes": memory["peak_memory_bytes"],
+        "memory_capacity_bytes": accelerator["gpu_memory_bytes"],
+        "memory_fit": memory["memory_fit"],
+        "label_to_time_fraction": calculate_label_fractions(label_to_ms),
+    }
+
+
 def firing_table(firings: dict) -> str:
     """One row a firing (`metrics["firings"]`), in seconds: the firing, its engine's compute and
     collectives and each phase of its chain."""
@@ -244,27 +279,22 @@ def write_outputs(
     section: str,
 ) -> dict:
     """`metrics` with `firings` (one `firing_metrics` a firing) and how its times were priced
-    (`build_pricing_report` over the results' pricers, host profiles and `label_to_ms`) added,
-    written to `out`/metrics.json; breakdown.md holds the firing table and the workflow's own
-    `section`."""
-    import json
-
-    from ultrasim.frontend.compute_modeling.pricing import build_pricing_report
-
+    (`build_pricing_report` over the results' pricings, at the labels of rank 0's) added, written to
+    `out`/metrics.json; breakdown.md holds the firing table and the workflow's own `section`."""
     metrics["firings"] = {name: firing_metrics(result) for name, result in results.items()}
     # `update` adds, so a label whose sum is at most 0 stays (`+` would drop it)
     label_to_ms = Counter()
     for result in results.values():
-        label_to_ms.update(result.label_to_ms)
+        rank_zero_pricing = next(iter(result.gpu_model_to_pricing.values()))
+        label_to_ms.update(rank_zero_pricing.label_to_ms)
     metrics.update(
         build_pricing_report(
             is_calibrated,
             [
-                result.pricer.op_call_pricer.unmeasured_points
+                gpu_model_and_pricing
                 for result in results.values()
-                if result.pricer is not None
+                for gpu_model_and_pricing in result.gpu_model_to_pricing.items()
             ],
-            [result.host_profile for result in results.values() if result.host_profile is not None],
             label_to_ms,
             are_memory_units_measured,
         )

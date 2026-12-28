@@ -31,7 +31,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed, wait
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ultrasim.frontend.compute_capability import parse_compute_capability, set_compute_capability
+from ultrasim.frontend.compute_capability import set_compute_capability
 from ultrasim.frontend.compute_modeling.inductor import is_extern_directory
 from ultrasim.frontend.compute_modeling.op_registry import REGISTERING_MODULES
 from ultrasim.frontend.compute_modeling.pricing import (
@@ -129,6 +129,18 @@ def build_megatron_parallelism(
     return parallelism
 
 
+@dataclass(frozen=True, eq=False)
+class MegatronDevice:
+    """One GPU model that ranks of a `MegatronEngine` run on, as its launches are costed: `pricer`
+    (`operator_cost.RecordingOpCallPricer`), `host_profile` and `eager_kernel_gap_ns` (its eager
+    kernel gap, `MachineProfile.accelerator`)."""
+
+    gpu_model: str
+    pricer: object
+    host_profile: object
+    eager_kernel_gap_ns: float
+
+
 @dataclass(frozen=True)
 class MegatronEngine:
     """Megatron on one task's settings: `model` (the Hugging Face config and the launch's overrides,
@@ -137,12 +149,12 @@ class MegatronEngine:
     (the share of the optimizer stepped on the host), `is_optimizer_precision_aware` (whether the
     optimizer keeps the fp32 main parameters itself, megatron-core's
     `use_precision_aware_optimizer`; only `record_memory` reads it), `gpu_set` (the GPU set's
-    name), `record` (the step `trace.megatron_micro_batch` traces); costed on `pricer`
-    (`operator_cost.RecordingOpCallPricer`), `host_profile` and `eager_kernel_gap_ns` (the eager
-    kernel gap of the ranks' GPU model, `MachineProfile.accelerator`), its programs on `launcher`;
-    an engine that only traces holds None for them. `traces` (by trace key) and `costs` (by trace
-    key, micro-batches, loads, first launch) hold what one engine traced and costed; a copy
-    (`dataclasses.replace`) starts empty."""
+    name), `record` (the step `trace.megatron_micro_batch` traces), which it traces once at
+    `compute_capability`, that of rank 0's GPU model (None: the machine declares none); costed on
+    `rank_devices`, each rank's `MegatronDevice`, one object for the ranks of one GPU model, its
+    programs on `launcher`; an engine that only traces holds neither. `traces` (by trace key) and
+    `costs` (by trace key, micro-batches, loads, first launch) hold what one engine traced and
+    costed; a copy (`dataclasses.replace`) starts empty."""
 
     model: dict
     parallelism: dict
@@ -153,10 +165,9 @@ class MegatronEngine:
     optimizer_offload_fraction: float
     gpu_set: str
     record: Callable
-    pricer: object = None
-    host_profile: object = None
+    compute_capability: tuple[int, int] | None = None
+    rank_devices: tuple[MegatronDevice, ...] = ()
     launcher: object = None
-    eager_kernel_gap_ns: float | None = None
     is_optimizer_precision_aware: bool = False
     traces: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     costs: dict = field(default_factory=dict, init=False, repr=False, compare=False)
@@ -168,11 +179,17 @@ class MegatronEngine:
 
     def trace_key(self, rows) -> str:
         """The sha256 of what a micro-batch of `rows` traces on: the model, the parallelism, the
-        rows, `train`, `record`'s qualified name and the machine's compute capability, from which
-        a framework chooses its kernels."""
+        rows, `train`, `record`'s qualified name and `compute_capability`, from which a framework
+        chooses its kernels."""
         record = f"{self.record.__module__}.{self.record.__qualname__}"
-        capability = _parse_engine_compute_capability(self)
-        values = [self.model, self.parallelism, rows, self.train, record, capability]
+        values = [
+            self.model,
+            self.parallelism,
+            rows,
+            self.train,
+            record,
+            self.compute_capability,
+        ]
         return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
     def trace(self, rows) -> Traced:
@@ -208,7 +225,7 @@ class MegatronEngine:
             self.train and optimizer_options
         ):
             return self.trace(rows).workload
-        set_compute_capability(_parse_engine_compute_capability(self))
+        set_compute_capability(self.compute_capability)
         from .trace import megatron_stage_micro_batches
 
         workloads = megatron_stage_micro_batches(
@@ -312,8 +329,9 @@ class MegatronEngine:
 
 def merged_reports(reports: list[dict]) -> dict:
     """One firing's report over its micro-batch groups' (`Batch.groups`): their engine
-    launches and simulation calls joined, their micro-batches' device ms (`micro_batch_label_to_ms`,
-    `micro_batch_operator_to_ms`) and FLOPs summed, the rest the first (largest) micro-batch's."""
+    launches and simulation calls joined, their micro-batches' device ms by label of each GPU
+    model (`micro_batch_gpu_model_to_label_to_ms`) and by operator (`micro_batch_operator_to_ms`)
+    and FLOPs summed, the rest the first (largest) micro-batch's."""
     if len(reports) == 1:
         return reports[0]
     merged = dict(reports[0])
@@ -321,14 +339,26 @@ def merged_reports(reports: list[dict]) -> dict:
         entry for report in reports for entry in report["engine_launches"]
     )
     merged["sim_calls"] = tuple(call for report in reports for call in report["sim_calls"])
-    for key in ("micro_batch_label_to_ms", "micro_batch_operator_to_ms"):
-        summed_ms = collections.Counter()
-        for report in reports:
-            summed_ms.update(report[key])
-        merged[key] = dict(summed_ms)
+    merged["micro_batch_gpu_model_to_label_to_ms"] = {
+        gpu_model: _sum_ms(
+            report["micro_batch_gpu_model_to_label_to_ms"][gpu_model] for report in reports
+        )
+        for gpu_model in merged["micro_batch_gpu_model_to_label_to_ms"]
+    }
+    merged["micro_batch_operator_to_ms"] = _sum_ms(
+        report["micro_batch_operator_to_ms"] for report in reports
+    )
     for key in ("micro_batch_hardware_flops", "micro_batch_model_flops"):
         merged[key] = sum(report[key] for report in reports)
     return merged
+
+
+def _sum_ms(name_to_ms_maps) -> dict[str, float]:
+    """The ms of each name summed over `name_to_ms_maps`; a name whose sum is at most 0 stays."""
+    summed_ms = collections.Counter()
+    for name_to_ms in name_to_ms_maps:
+        summed_ms.update(name_to_ms)
+    return dict(summed_ms)
 
 
 def trace_directory() -> Path:
@@ -387,13 +417,6 @@ def trace_path(engine: MegatronEngine, rows) -> Path:
     return trace_directory() / f"{hashlib.sha256(key.encode()).hexdigest()}.pkl"
 
 
-def _parse_engine_compute_capability(engine: MegatronEngine) -> tuple[int, int] | None:
-    """The compute capability of the machine `engine`'s pricer prices; nothing for an engine
-    with no pricer or a machine that declares none."""
-    pricer = engine.pricer
-    return parse_compute_capability(None if pricer is None else pricer.op_call_pricer.accelerator)
-
-
 def trace_arguments(engine: MegatronEngine, rows) -> tuple:
     """What `cached_trace` reads of `engine` for `rows`; a worker gets these, not the engine,
     whose launcher does not pickle."""
@@ -404,7 +427,7 @@ def trace_arguments(engine: MegatronEngine, rows) -> tuple:
         rows,
         engine.train,
         engine.record,
-        _parse_engine_compute_capability(engine),
+        engine.compute_capability,
     )
 
 
@@ -417,8 +440,8 @@ def cached_trace(
     record,
     capability: tuple[int, int] | None,
 ) -> Traced:
-    """The micro-batch at `path`, else traced (`trace.megatron_micro_batch`) at the machine's
-    compute `capability` and written there."""
+    """The micro-batch at `path`, else traced (`trace.megatron_micro_batch`) at the compute
+    `capability` and written there."""
     if path.exists():
         return pickle.loads(path.read_bytes())
     pipeline_parallel = parallelism.get("pipeline_parallel", 1)
@@ -562,18 +585,51 @@ def eager_device_ns(charged: OperatorCost, eager_kernel_gap_ns: float) -> list[i
     ]
 
 
-def operator_reads(traced, engine, loads) -> Reads:
-    """`traced`'s operations and charged scopes (`read_operations`) charged on the engine's
-    pricer and host profile (`cost`) at the MoE `loads`, the micro-batch's operations each with
-    its framework time (`framework_issue_ns`), nothing launched."""
-    pricer, host = engine.pricer, engine.host_profile
-    (_, operations, hot_tokens), *scopes = read_operations(traced, engine, loads)
-    micro_batch = cost(operations, pricer, host, engine.mode, hot_tokens, framework_issue=True)
+def build_rank_times(
+    engine, device_to_cost: dict[MegatronDevice, OperatorCost], extra_host_ns=None
+) -> tuple[list[list[int]], list[list[int]]]:
+    """Each rank's device ns (`eager_device_ns`) and host ns, one entry an operation, from the cost
+    of the rank's device; the ranks of one device share its lists. `extra_host_ns`: ns added to the
+    host ns of each operation."""
+    device_to_times = {}
+    for device, charged in device_to_cost.items():
+        host_ns = list(charged.host_ns)
+        if extra_host_ns is not None:
+            host_ns = [ns + extra for ns, extra in zip(host_ns, extra_host_ns, strict=True)]
+        device_to_times[device] = (eager_device_ns(charged, device.eager_kernel_gap_ns), host_ns)
+    rank_times = [device_to_times[device] for device in engine.rank_devices]
+    return [device_ns for device_ns, _ in rank_times], [host_ns for _, host_ns in rank_times]
+
+
+def get_micro_batch_costs(
+    device_to_reads: dict[MegatronDevice, Reads],
+) -> dict[MegatronDevice, OperatorCost]:
+    """Each device's cost of the micro-batch's operations."""
+    return {device: reads.micro_batch for device, reads in device_to_reads.items()}
+
+
+def operator_reads(traced, engine, loads) -> dict[MegatronDevice, Reads]:
+    """`traced`'s operations and charged scopes (`read_operations`) charged on each device of the
+    engine's ranks (`_price_on_device`), rank 0's first."""
+    recorded = read_operations(traced, engine, loads)
+    return {
+        device: _price_on_device(traced, recorded, engine.mode, device)
+        for device in dict.fromkeys(engine.rank_devices)
+    }
+
+
+def _price_on_device(traced, recorded, mode: str, device: MegatronDevice) -> Reads:
+    """The operations `recorded` (`read_operations`) of `traced` charged on `device`'s pricer and
+    host profile (`cost`), the micro-batch's operations each with its framework time
+    (`framework_issue_ns`), nothing launched."""
+    pricer, host = device.pricer, device.host_profile
+    (_, operations, hot_tokens), *scopes = recorded
+    micro_batch = cost(operations, pricer, host, mode, hot_tokens, framework_issue=True)
     scope_costs = {
         name: _in_scope(
             traced.workload.scopes[name].operations,
             scope_operations,
-            cost(scope_operations, pricer, host, engine.mode),
+            cost(scope_operations, pricer, host, mode),
         )
         for name, scope_operations, _ in scopes
     }
@@ -582,30 +638,35 @@ def operator_reads(traced, engine, loads) -> Reads:
 
 def issue_non_closing(non_closing: Traced, engine, loads, peers, issue):
     """The launch of the micro-batch traced with `overlap_grad_reduce` off (`issue`: the firing's
-    launcher) and its reads."""
+    launcher), its reads and rank 0's device ns."""
     from .routing import all_to_all_splits
 
-    reads = operator_reads(non_closing, engine, loads)
+    device_to_reads = operator_reads(non_closing, engine, loads)
+    rank_durations_ns, rank_host_ns = build_rank_times(
+        engine, get_micro_batch_costs(device_to_reads)
+    )
     workload = non_closing.workload
     pending = issue(
         workload.op_graph(
-            eager_device_ns(reads.micro_batch, engine.eager_kernel_gap_ns),
-            list(reads.micro_batch.host_ns),
+            rank_durations_ns,
+            rank_host_ns,
             all_to_all_splits(workload.operations, loads, peers),
         ),
         non_closing.trace_s,
     )
-    return pending, reads
+    return pending, device_to_reads, rank_durations_ns[0]
 
 
-def label_to_ms_by_launch(reads_to_launches) -> collections.Counter:
-    """The ms of each label over launches: each `(Reads | None, launch count)` pair's micro-batch
-    labels times its count."""
-    label_to_ms = collections.Counter()
-    for reads, count in reads_to_launches:
-        for label, ms in (reads.micro_batch.label_to_ms if reads else {}).items():
-            label_to_ms[label] += ms * count
-    return label_to_ms
+def label_to_ms_by_launch(launched_reads) -> dict[str, dict[str, float]]:
+    """Each GPU model's ms of each label over launches: each `(each device's Reads, launch count)`
+    pair's micro-batch labels times its count."""
+    gpu_model_to_label_to_ms = collections.defaultdict(collections.Counter)
+    for device_to_reads, count in launched_reads:
+        for device, reads in device_to_reads.items():
+            label_to_ms = gpu_model_to_label_to_ms[device.gpu_model]
+            for label, ms in reads.micro_batch.label_to_ms.items():
+                label_to_ms[label] += ms * count
+    return {gpu_model: dict(ms) for gpu_model, ms in gpu_model_to_label_to_ms.items()}
 
 
 def get_operator_name(operation) -> str:
@@ -691,7 +752,8 @@ def firing_cost(
     non_closing: Traced | None = None,
 ) -> tuple[dict, object, object]:
     """The engine's report of a traced micro-batch of `engine`, launched once a micro-batch of
-    `micro_batches` on `launcher`, on the engine's pricer and host profile, at one step's MoE
+    `micro_batches` on `launcher`, each rank at the times of its device (`engine.rank_devices`), at
+    one step's MoE
     `loads` ([MoE layer][expert] tokens; None: uniform routing): the grouped GEMMs at the hot rank's
     tokens per expert, the EP all-to-alls split by load, each kernel after the eager kernel gap
     (`eager_device_ns`), and each traced part of a training mini-batch (`workload.scopes`: the
@@ -708,22 +770,23 @@ def firing_cost(
     option off, launched for every other micro-batch (None: each mini-batch holds one):
     `engine_launches` then counts the closing program once a mini-batch and the other for the rest.
     A traced part with no operation, the gradient sync once the buckets were issued in backward, is
-    launched nowhere and reported at 0 s. The report also holds the traced rank's FLOPs and operator
-    ms over the micro-batches' launches (`sum_micro_batch_work`) and the operator ms of the
-    mini-batch parts, each run once (`mini_batch_operator_to_ms`). Every launch is issued
-    (`issue_launch`) before any is collected, and every one issued has ended before the first error
-    is raised; they are collected in this order whatever order they complete in.
+    launched nowhere and reported at 0 s. The report also holds the device ms at each label of each
+    GPU model, and rank 0's FLOPs and operator ms over the micro-batches' launches
+    (`sum_micro_batch_work`) and the operator ms of the mini-batch parts, each run once
+    (`mini_batch_operator_to_ms`). Every launch is issued (`issue_launch`) before any is collected,
+    and every one issued has ended before the first error is raised; they are collected in this
+    order whatever order they complete in.
     """
     from .routing import all_to_all_splits
 
     workload = traced.workload
     peers = engine.parallelism.get("expert_parallel", 1)
-    if engine.eager_kernel_gap_ns is None:
+    if not engine.rank_devices:
         raise ValueError(
-            "the engine holds no eager kernel gap: pass eager_kernel_gap_ns "
-            "(of MachineProfile.accelerator) to cost its launches"
+            "the engine only traces: pass rank_devices, each rank's MegatronDevice, to cost its "
+            "launches"
         )
-    reads = operator_reads(traced, engine, loads)
+    device_to_reads = operator_reads(traced, engine, loads)
     config = Path(engine.config)
     issued: list[PendingLaunch] = []
 
@@ -734,34 +797,30 @@ def firing_cost(
     scopes = {}
     mini_batch_operator_to_ms = collections.Counter()
     first_issue_ns = first_issue_ns or {}
-    first = other = other_reads = None
+    first = other = None
+    other_reads, other_ns = {}, []
     try:
-        for name, scope_cost in reads.scopes.items():
-            scope = workload.scopes[name]
+        for name, scope in workload.scopes.items():
             if not scope.operations:
                 continue
-            scope_ns = eager_device_ns(scope_cost, engine.eager_kernel_gap_ns)
-            mini_batch_operator_to_ms.update(sum_operator_ms(scope.operations, scope_ns))
-            scope_host_ns = list(scope_cost.host_ns)
-            scopes[name] = issue(scope.op_graph(scope_ns, scope_host_ns, {}))
+            scope_costs = {device: reads.scopes[name] for device, reads in device_to_reads.items()}
+            rank_scope_ns, rank_scope_host_ns = build_rank_times(engine, scope_costs)
+            mini_batch_operator_to_ms.update(sum_operator_ms(scope.operations, rank_scope_ns[0]))
+            scopes[name] = issue(scope.op_graph(rank_scope_ns, rank_scope_host_ns, {}))
             if name in first_issue_ns:
-                first_host_ns = [
-                    ns + extra_ns
-                    for ns, extra_ns in zip(scope_host_ns, first_issue_ns[name], strict=True)
-                ]
-                scopes[f"{name}_first"] = issue(scope.op_graph(scope_ns, first_host_ns, {}))
+                first_times = build_rank_times(engine, scope_costs, first_issue_ns[name])
+                scopes[f"{name}_first"] = issue(scope.op_graph(*first_times, {}))
         splits = all_to_all_splits(workload.operations, loads, peers)
-        durations_ns = eager_device_ns(reads.micro_batch, engine.eager_kernel_gap_ns)
-        issue_ns = list(reads.micro_batch.host_ns)
-        warm = issue(workload.op_graph(durations_ns, issue_ns, splits), traced.trace_s)
+        micro_batch_costs = get_micro_batch_costs(device_to_reads)
+        rank_durations_ns, rank_host_ns = build_rank_times(engine, micro_batch_costs)
+        warm = issue(workload.op_graph(rank_durations_ns, rank_host_ns, splits), traced.trace_s)
         if first_issue_ns:
-            first_host_ns = [
-                ns + extra_ns
-                for ns, extra_ns in zip(issue_ns, first_issue_ns["micro_batch"], strict=True)
-            ]
-            first = issue(workload.op_graph(durations_ns, first_host_ns, splits))
+            first_times = build_rank_times(engine, micro_batch_costs, first_issue_ns["micro_batch"])
+            first = issue(workload.op_graph(*first_times, splits))
         if non_closing is not None:
-            other, other_reads = issue_non_closing(non_closing, engine, loads, peers, issue)
+            other, other_reads, other_ns = issue_non_closing(
+                non_closing, engine, loads, peers, issue
+            )
     finally:
         # every launch issued ends before any error is raised, so none outlives the firing
         wait([pending.timeline for pending in issued])
@@ -773,27 +832,23 @@ def firing_cost(
         micro_batches, warm, first, other, is_split=non_closing is not None
     )
     other_launches = sum(micro_batches) - closing_launches
-    micro_batch_label_to_ms = label_to_ms_by_launch(
-        ((reads, closing_launches), (other_reads, other_launches))
-    )
-    launched_micro_batches = [(workload.operations, durations_ns, closing_launches)]
+    launched_micro_batches = [(workload.operations, rank_durations_ns[0], closing_launches)]
     if non_closing is not None:
-        other_ns = eager_device_ns(other_reads.micro_batch, engine.eager_kernel_gap_ns)
         launched_micro_batches.append((non_closing.workload.operations, other_ns, other_launches))
-    # `update` adds, so a label whose sum is at most 0 stays (`+` would drop it)
-    mini_batch_label_to_ms = collections.Counter()
-    for scope in reads.scopes.values():
-        mini_batch_label_to_ms.update(scope.label_to_ms)
     report = {
-        "micro_batch_label_to_ms": dict(micro_batch_label_to_ms),
-        "mini_batch_label_to_ms": dict(mini_batch_label_to_ms),
+        "micro_batch_gpu_model_to_label_to_ms": label_to_ms_by_launch(
+            ((device_to_reads, closing_launches), (other_reads, other_launches))
+        ),
+        "mini_batch_gpu_model_to_label_to_ms": {
+            device.gpu_model: _sum_ms(scope.label_to_ms for scope in reads.scopes.values())
+            for device, reads in device_to_reads.items()
+        },
         **sum_micro_batch_work(launched_micro_batches),
         "mini_batch_operator_to_ms": dict(mini_batch_operator_to_ms),
         "engine_launches": engine_launches,
         "sim_calls": sim_calls,
         "operations": len(workload.operations),
         "parameters": traced.model_parameters,
-        "pricer": engine.pricer,
         "mini_batch": mini_batch,
     }
     return report, warm.workload, engine_report

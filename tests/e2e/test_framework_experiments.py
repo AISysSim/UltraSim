@@ -11,7 +11,7 @@ import json
 import pytest
 
 import ultrasim
-from tests.builders import machine_profile_dir, tiny_hf_config, workload_file
+from tests.builders import h20_accelerator, machine_profile_dir, tiny_hf_config, workload_file
 from ultrasim.experiment import Experiment
 
 
@@ -124,21 +124,18 @@ def test_serving_memory_too_small_to_launch(tmp_path):
 
 
 def build_training_experiment(
-    directory, gpu_count: int = 2, global_batch_size: int = 2, **options
+    directory, gpu_count: int = 2, global_batch_size: int = 2, machine=None, **options
 ) -> Experiment:
     """Two steps of `global_batch_size` 64-token sequences on a tiny llama, one sequence a
-    micro-batch, data parallel over `gpu_count` GPUs, with `options` added; its inputs are written
-    in `directory`."""
+    micro-batch, data parallel over `gpu_count` GPUs of the machine profile `machine`, else of one
+    of H20s, with `options` added; its inputs are written in `directory`."""
+    if machine is None:
+        machine = machine_profile_dir(directory, gpu_count=gpu_count, roce_switch=True)
     sequences = [{"prompt_length": 64}] * global_batch_size
     return Experiment.from_dict(
         {
             "model": str(tiny_hf_config(directory, "llama")),
-            "hardware": {
-                "gpus": gpu_count,
-                "machine_profile": str(
-                    machine_profile_dir(directory, gpu_count=gpu_count, roce_switch=True)
-                ),
-            },
+            "hardware": {"gpus": gpu_count, "machine_profile": str(machine)},
             "training": {
                 "engine": "megatron",
                 "options": {
@@ -183,6 +180,74 @@ def test_training_experiment(tmp_path):
     assert over["memory_headroom_bytes"] < 0
     assert over["memory_fit"] == "out_of_memory"
     assert over["train_step_s"] == first["train_step_s"]
+
+
+def build_mixed_machine(directory):
+    """A machine profile of two GPUs of two GPU models, `SLOW` and `FAST`, that differ only in their
+    peaks and that no calibration holds."""
+    slow = {
+        **h20_accelerator,
+        "peak_tflops_mm": h20_accelerator["peak_tflops_mm"] / 4,
+        "peak_memory_bandwidth_GBps": h20_accelerator["peak_memory_bandwidth_GBps"] / 4,
+    }
+    return machine_profile_dir(
+        directory,
+        gpu_count=2,
+        roce_switch=True,
+        accelerators={"SLOW": slow, "FAST": h20_accelerator},
+        gpu_types=["FAST", "SLOW"],
+    )
+
+
+def check_mixed_devices(metrics: dict, breakdown: str) -> None:
+    """That rank 0 is on the faster GPU model and rank 1 on the slower, each at its own times."""
+    devices = metrics["devices"]
+    assert {name: device["ranks"] for name, device in devices.items()} == {"FAST": [0], "SLOW": [1]}
+    assert devices["SLOW"]["compute_s"][0] > devices["FAST"]["compute_s"][0] > 0
+    assert devices["FAST"]["compute_s"] == [metrics["firings"]["train_step"]["compute_s"]]
+    assert devices["FAST"]["peak_flops_per_s"] == 4 * devices["SLOW"]["peak_flops_per_s"]
+    assert metrics["calibrated"] is False
+    assert "| SLOW | 1 |" in breakdown
+
+
+def test_megatron_simulates_two_gpu_models(tmp_path):
+    experiment = build_training_experiment(
+        tmp_path, machine=build_mixed_machine(tmp_path), tensor_model_parallel_size=2
+    )
+
+    metrics = ultrasim.simulate(experiment, out=tmp_path / "out").metrics
+
+    check_mixed_devices(metrics, (tmp_path / "out" / "breakdown.md").read_text(encoding="utf-8"))
+    peaks = [device["peak_flops_per_s"] for device in metrics["devices"].values()]
+    capacity_flops = sum(peaks) * metrics["train_step_s"]
+    assert metrics["mfu"] == pytest.approx(metrics["model_flops"] / capacity_flops)
+
+
+def test_torchtitan_simulates_two_gpu_models(tmp_path):
+    pytest.importorskip("torchtitan")
+    # work enough that the peaks set each GPU operation's time: the efficiency that an uncalibrated
+    # GPU model takes for a matrix multiply far below the measured sizes can fall as its peaks rise
+    sequences = [{"prompt_length": 2048, "batch_size": 16}]
+    experiment = Experiment.from_dict(
+        {
+            "model": "llama3/debugmodel",
+            "hardware": {"gpus": 2, "machine_profile": str(build_mixed_machine(tmp_path))},
+            "training": {
+                "engine": "torchtitan",
+                "options": {
+                    "training.seq_len": 2048,
+                    "training.local_batch_size": 8,
+                    "parallelism.data_parallel_shard_degree": 2,
+                },
+                "gpus": [0, 1],
+            },
+            "workload": {"file": str(workload_file(tmp_path, [{"sequences": sequences}]))},
+        }
+    )
+
+    metrics = ultrasim.simulate(experiment, out=tmp_path / "out").metrics
+
+    check_mixed_devices(metrics, (tmp_path / "out" / "breakdown.md").read_text(encoding="utf-8"))
 
 
 def test_training_reports_utilization(base_training_out):

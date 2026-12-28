@@ -119,7 +119,8 @@ def test_serving_session_label_time_counts_steps(tmp_path):
 
     result = session.result("engine", "serve")
 
-    assert result.label_to_ms == pytest.approx(
+    label_to_ms = result.gpu_model_to_pricing[engine.gpu_model].label_to_ms
+    assert label_to_ms == pytest.approx(
         {
             "measured": 0.018,
             "fallback_efficiency": 0.012,
@@ -130,4 +131,4 @@ def test_serving_session_label_time_counts_steps(tmp_path):
     )
     # with no kernel gap, every ns of a step's GPU time is priced at a label
     assert sum(step.row.gpu_ns for step in steps) == 38_520
-    assert sum(result.label_to_ms.values()) * 1e6 == pytest.approx(38_520)
+    assert sum(label_to_ms.values()) * 1e6 == pytest.approx(38_520)

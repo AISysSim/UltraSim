@@ -37,6 +37,34 @@ def timeline_report(timeline: SimTimeline) -> dict:
     return report
 
 
+def format_device_section(devices: dict) -> str:
+    """The `breakdown.md` section of `metrics["devices"]` (`ultrasim.frontend.task.report_device`),
+    one row a GPU model: its ranks and the seconds each one's GPU kernels take, in the same order,
+    one rank's peak memory of the GPU's, and the share of its device time at each pricing label."""
+    lines = [
+        "",
+        "## GPU models",
+        "",
+        "| GPU model | ranks | compute_s | peak GiB | memory GiB | memory fit | time by label |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for gpu_model, device in devices.items():
+        cells = [
+            gpu_model,
+            ", ".join(str(rank) for rank in device["ranks"]),
+            ", ".join(f"{seconds:.4f}" for seconds in device["compute_s"]),
+            f"{device['peak_memory_bytes'] / 2**30:.2f}",
+            f"{device['memory_capacity_bytes'] / 2**30:.2f}",
+            device["memory_fit"],
+            ", ".join(
+                f"{label} {fraction:.3f}"
+                for label, fraction in device["label_to_time_fraction"].items()
+            ),
+        ]
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines) + "\n"
+
+
 def write_flows(flows, timeline, path) -> None:
     """`path`: one row a flow of the program's `flows` (its declarations), its ranks and bytes,
     and its start, finish and completion time from the timeline."""

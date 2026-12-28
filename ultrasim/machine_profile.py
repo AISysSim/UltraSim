@@ -75,18 +75,27 @@ ACCELERATORS_FORM = (
     '{"<gpu_type>": {"peak_tflops_mm": ..., ...}}, and a machine profile\'s entries also hold '
     f"{' and '.join(KERNEL_GAP_KEYS)}"
 )
-calibrate_hint = (
-    "this simulation is uncalibrated: no calibration holds a run of its GPU, so every op call "
-    "time is a datasheet estimate (the roofline at the machine profile's peaks over the default "
-    "calibration's efficiency). "
-    "ultrasim calibrate --type gpu --input <this experiment> --out <dir> measures "
-    "this experiment into a calibration; name it in hardware.calibrations"
+# The hints of an uncalibrated GPU model, each a format of its name and of the first `rank` on it.
+CALIBRATE_HINT = (
+    "this simulation is uncalibrated: no calibration holds a run of {gpu_model}, so every op call "
+    "time of its ranks is a datasheet estimate (the roofline at the machine profile's peaks over "
+    "the default calibration's efficiency). "
+    "ultrasim calibrate --type gpu --rank {rank} --input <this experiment> --out <dir> measures "
+    "this experiment on {gpu_model} into a calibration; name it in hardware.calibrations"
 )
 CALLER_PRICER_HINT = (
-    "this simulation is uncalibrated: no calibration holds a run of its GPU. Its operation times, "
-    "the host's time to issue each operation and to wait for the device, and its scratch bytes "
-    "come from the pricer given in pricers of MachineProfile.from_path"
+    "this simulation is uncalibrated: no calibration holds a run of {gpu_model}. The operation "
+    "times of its ranks, the host's time to issue each operation and to wait for the device, and "
+    "its scratch bytes come from the pricer given in pricers of MachineProfile.from_path"
 )
+
+
+def build_gpu_model_to_ranks(rank_gpu_models: list[str]) -> dict[str, list[int]]:
+    """Each GPU model of `rank_gpu_models`, one a rank, to its ranks, rank 0's GPU model first."""
+    gpu_model_to_ranks: dict[str, list[int]] = {}
+    for rank, gpu_model in enumerate(rank_gpu_models):
+        gpu_model_to_ranks.setdefault(gpu_model, []).append(rank)
+    return gpu_model_to_ranks
 
 
 def _composed_topology(topology: dict, gpu_count: int) -> dict:
@@ -372,13 +381,15 @@ class MachineProfile:
         )
 
     def get_rank_gpu_model(self, gpus) -> str:
-        """The one GPU model of the ranks on `gpus` (`list_rank_gpu_models`). Raises `ValueError`
-        for ranks on several: a simulation gives every rank the times of one GPU model."""
+        """The one GPU model of a serving simulation's ranks, which are on `gpus`
+        (`list_rank_gpu_models`). Raises `ValueError` for ranks on several: a serving simulation
+        gives every rank the times of one GPU model."""
         gpu_models = list(dict.fromkeys(self.list_rank_gpu_models(gpus)))
         if len(gpu_models) > 1:
             raise ValueError(
                 f"the ranks on GPUs {list(gpus)} of the machine profile {self.path} are on several "
-                f"GPU models {gpu_models}; select GPU nodes of one GPU model"
+                f"GPU models {gpu_models}, and a serving simulation gives every rank the times of "
+                "one; select GPU nodes of one GPU model"
             )
         return gpu_models[0]
 

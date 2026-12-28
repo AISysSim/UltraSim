@@ -8,7 +8,7 @@
         model(torch.randn(1024, 4096, dtype=torch.bfloat16))
     durations_ns = list(cost(workload.operations, pricer, None, "kernel_only").device_ns)
     config = SimConfig.from_path("examples/configs/8gpu_tp8_h20.json")
-    op_graph = workload.op_graph(durations_ns, [0] * len(durations_ns), {})
+    op_graph = workload.op_graph([durations_ns] * 8, [[0] * len(durations_ns)] * 8, {})
     timeline = SimProgram.compile(op_graph, config).simulate()
 
 `cost` (`ultrasim.frontend.operator_cost`) prices each compute operation's op call on the GPU's
@@ -71,6 +71,7 @@ from ultrasim.engine.lowering.op_graph import (
 
 from . import fake_collectives
 from .compute_modeling.op_registry import get_op_class, list_registered_non_aten_ops
+from .compute_modeling.pricing import DevicePricing
 from .fakification import fakify
 from .memory import PeakMemory
 from .memory.tracker import MemoryTracker, StorageType
@@ -1372,14 +1373,15 @@ class Trace:
 
     def op_graph(
         self,
-        durations_ns: list[int],
-        host_ns: list[int],
+        rank_durations_ns: list[list[int]],
+        rank_host_ns: list[list[int]],
         split_bytes: dict[int, tuple[int, ...]],
     ) -> OpGraphBytes:
-        """Every rank's operations as one `OpGraph`: each compute operation lasting its entry of
-        `durations_ns` (one an operation; a collective's and a wait's are not read); each
-        operation's entry of `host_ns` (one an operation) is the host's time to issue it, a host
-        operation of its own where above 0; a collective whose index is in `split_bytes` carries
+        """Every rank's operations as one `OpGraph`: each compute operation of a rank lasting its
+        entry of the rank's list in `rank_durations_ns` (one an operation; a collective's and a
+        wait's are not read); each operation's entry of the rank's list in `rank_host_ns` (one an
+        operation) is the host's time to issue it, a host operation of its own where above 0; ranks
+        of equal times may share one list; a collective whose index is in `split_bytes` carries
         that row-major peers x peers matrix, the same on every rank."""
         self._check_launch_links()
         groups = {
@@ -1391,7 +1393,13 @@ class Trace:
         calls = _add_calls(builder, self.operations, groups, split_bytes)
         for rank in range(self.world_size):
             _add_rank_operations(
-                builder, self.operations, rank, groups, calls, durations_ns, host_ns
+                builder,
+                self.operations,
+                rank,
+                groups,
+                calls,
+                rank_durations_ns[rank],
+                rank_host_ns[rank],
             )
         return builder.build()
 
@@ -1624,15 +1632,28 @@ def record(
 BLOCK_MODULE = "block"
 
 
+@dataclass(frozen=True)
+class _PricedRecording:
+    """A recording priced on one GPU model: each operation's device ns and host ns, a rank's peak
+    memory and how the times were priced."""
+
+    device_ns: list[int]
+    host_ns: list[int]
+    peak_memory: PeakMemory
+    pricing: DevicePricing
+
+
 class Tracing:
     """`ultrasim.trace`'s object. As a `with` block it yields an empty `Traces` and fills it on
     exit; as a decorator each call of the step records it anew and returns a new `Traces`. On exit
-    the machine's pricer of `gpu_model` (`MachineProfile.build_pricer`: the caller's, else the
-    built-in GPU pricing) gives each operation its device time, its host time and its scratch
-    bytes. The machine gives the rest: the framework's host time and a collective's enqueue (its
-    host profile, a row it lacks estimated), the GPU's memory and the process's memory beyond its
-    tensors. The config is the machine cut to `gpus`, the first `world_size` GPUs when unset, which
-    are of one GPU model (`gpu_model`). `Traces.pricing` records how the times were priced. A
+    the recording is priced once for each GPU model of the ranks (`rank_gpu_models`): the machine's
+    pricer of it (`MachineProfile.build_pricer`: the caller's, else the built-in GPU pricing) gives
+    each operation its device time, its host time and its scratch bytes, and the ranks on that GPU
+    model take them. The machine gives the rest: the framework's host time and a collective's
+    enqueue (its host profile, a row it lacks estimated), the GPU's memory and the process's memory
+    beyond its tensors. The config is the machine cut to `gpus`, the first `world_size` GPUs when
+    unset. `Traces.pricing` records how the times were priced, and `Traces.devices` each GPU model's
+    ranks; the memory and the label shares outside `devices` are of rank 0's GPU model. A
     recording with a compiled region (`compiled_regions`) is refused.
 
     `is_block_code_recorded`: whether the block's operations outside any module are recorded, under
@@ -1656,7 +1677,7 @@ class Tracing:
         config = machine.sim_config(gpus)
         self.machine = machine
         self.is_block_code_recorded = is_block_code_recorded
-        self.gpu_model = machine.get_rank_gpu_model(gpus)
+        self.rank_gpu_models = machine.list_rank_gpu_models(gpus)
         self.config = SimConfig.from_dict(config, machine.path / "machine.json")
         self.recorded = functools.partial(
             record, world_size=world_size, rank=rank, model=model, device=device
@@ -1692,14 +1713,12 @@ class Tracing:
         return traced
 
     def _fill(self, traces, recording: Trace) -> None:
+        from ultrasim.engine.lowering.op_graph import read_op_graph
         from ultrasim.frontend.compute_modeling.pricing import build_pricing_report
         from ultrasim.frontend.memory import format_memory_section, report_memory
-        from ultrasim.frontend.memory.scratch import calculate_traced_peak
-        from ultrasim.frontend.operator_cost import (
-            build_operation_op_calls,
-            calculate_host_ns,
-            price_operations,
-        )
+        from ultrasim.frontend.operator_cost import build_operation_op_calls
+        from ultrasim.frontend.task import report_device
+        from ultrasim.machine_profile import build_gpu_model_to_ranks
 
         operations = recording.operations
         for index, operation in enumerate(operations):
@@ -1710,28 +1729,58 @@ class Tracing:
                     "operations are priced as one fused kernel"
                 )
         machine = self.machine
-        host = machine.host_profile(self.gpu_model)
-        pricer = machine.build_pricer(self.gpu_model, host)
         calls = build_operation_op_calls(operations)
-        device_ns, total_ms = price_operations(operations, calls, pricer)
-        host_ns = calculate_host_ns(operations, calls, host, pricer.price_host)
-        if self.gpu_model in machine.pricers:
+        gpu_model_to_ranks = build_gpu_model_to_ranks(self.rank_gpu_models)
+        gpu_model_to_priced = {
+            gpu_model: self._price(recording, calls, gpu_model) for gpu_model in gpu_model_to_ranks
+        }
+        rank_priced = [gpu_model_to_priced[gpu_model] for gpu_model in self.rank_gpu_models]
+        traces.workload = recording.op_graph(
+            [priced.device_ns for priced in rank_priced],
+            [priced.host_ns for priced in rank_priced],
+            {},
+        )
+        traces.config = self.config
+        graph = read_op_graph(traces.workload)
+        non_torch_bytes, is_non_torch_measured = machine.get_trainer_non_torch_bytes()
+        gpu_model_to_memory = {}
+        for gpu_model, ranks in gpu_model_to_ranks.items():
+            priced, accelerator = gpu_model_to_priced[gpu_model], machine.accelerator(gpu_model)
+            gpu_model_to_memory[gpu_model] = report_memory(
+                priced.peak_memory, non_torch_bytes, accelerator["gpu_memory_bytes"]
+            )
+            traces.devices[gpu_model] = report_device(
+                ranks,
+                [graph.gpu_compute_ns(rank) / 1e9 for rank in ranks],
+                accelerator,
+                gpu_model_to_memory[gpu_model],
+                priced.pricing.label_to_ms,
+            )
+        traces.memory = gpu_model_to_memory[self.rank_gpu_models[0]]
+        traces.memory_section = format_memory_section(rank_priced[0].peak_memory, non_torch_bytes)
+        traces.pricing = build_pricing_report(
+            all(machine.is_calibrated(gpu_model) for gpu_model in gpu_model_to_ranks),
+            [(gpu_model, priced.pricing) for gpu_model, priced in gpu_model_to_priced.items()],
+            rank_priced[0].pricing.label_to_ms,
+            is_non_torch_measured,
+        )
+
+    def _price(self, recording: Trace, calls, gpu_model: str) -> _PricedRecording:
+        """`recording`, whose op calls are `calls`, priced on `gpu_model` of the machine."""
+        from ultrasim.frontend.memory.scratch import calculate_traced_peak
+        from ultrasim.frontend.operator_cost import calculate_host_ns, price_operations
+
+        machine = self.machine
+        host = machine.host_profile(gpu_model)
+        pricer = machine.build_pricer(gpu_model, host)
+        device_ns, total_ms = price_operations(recording.operations, calls, pricer)
+        host_ns = calculate_host_ns(recording.operations, calls, host, pricer.price_host)
+        if gpu_model in machine.pricers:
             label_to_ms, unmeasured_points = {"custom": total_ms}, set()
         else:
             label_to_ms, unmeasured_points = pricer.label_to_ms, pricer.unmeasured_points
-        non_torch_bytes, is_non_torch_measured = machine.get_trainer_non_torch_bytes()
         peak_memory = calculate_traced_peak(
             recording, pricer, machine.workspace_bytes, unmeasured_points
         )
-        gpu_memory_bytes = machine.accelerator(self.gpu_model)["gpu_memory_bytes"]
-        traces.workload = recording.op_graph(device_ns, host_ns, {})
-        traces.config = self.config
-        traces.memory = report_memory(peak_memory, non_torch_bytes, gpu_memory_bytes)
-        traces.memory_section = format_memory_section(peak_memory, non_torch_bytes)
-        traces.pricing = build_pricing_report(
-            machine.is_calibrated(self.gpu_model),
-            [unmeasured_points],
-            [host],
-            label_to_ms,
-            is_non_torch_measured,
-        )
+        pricing = DevicePricing(unmeasured_points, host, label_to_ms)
+        return _PricedRecording(device_ns, host_ns, peak_memory, pricing)

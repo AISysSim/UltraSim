@@ -220,13 +220,16 @@ def calibrate(
     (`_find_unprofiled_serving_op_calls`), then its training firings'
     (`_find_unprofiled_training_op_calls`; `list_training_firings`, `training_firings`, the caller's
     firings). The run holds every point measured, whether or not a call stays missing; each op
-    directory of a call still missing prints an `UNCOVERED` line."""
+    directory of a call still missing prints an `UNCOVERED` line. Raises `ValueError` for a serving
+    experiment on several GPU models, which no simulation runs."""
     from .frontend.compute_capability import parse_compute_capability, set_compute_capability
 
     _get_section(experiment)
     profile = read_machine_profile(experiment, (out,))
+    if experiment.serving is not None:
+        profile.get_rank_gpu_model(experiment.rank_gpus)
     # the recording's GPU model, whatever the rank: a simulation records the step at rank 0's
-    recorded_gpu_model = profile.get_rank_gpu_model(experiment.rank_gpus)
+    recorded_gpu_model = profile.list_rank_gpu_models(experiment.rank_gpus)[0]
     gpu_model, cards = select_rank_cards(experiment, profile, rank)
     print(f"GPU MODEL {gpu_model} on {format_cards(cards)}", flush=True)
     gpu = gpu_model.lower()
@@ -434,11 +437,16 @@ def training_firings(experiment, profile, work: Path, list_training_firings=None
         return list_training_firings(experiment, profile, work)
     if experiment.training is None:
         return []
+    from .frontend.compute_capability import parse_compute_capability
     from .frontend.training.experiment import firings, sim_config, training_firing
 
+    recorded_gpu_model = profile.list_rank_gpu_models(experiment.rank_gpus)[0]
+    compute_capability = parse_compute_capability(profile.accelerator(recorded_gpu_model))
     config = work / "config.json"
     config.write_text(json.dumps(sim_config(experiment, profile)), encoding="utf-8")
-    return [training_firing(experiment, config, train, None, None) for train in firings.values()]
+    return [
+        training_firing(experiment, config, train, compute_capability) for train in firings.values()
+    ]
 
 
 def list_cuda_terms(experiment, profile) -> tuple[str, ...]:

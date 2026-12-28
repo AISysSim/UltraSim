@@ -75,12 +75,13 @@ std::string vllm_tune(const NcclTuner& tuner, const CollectiveTable& vllm_table,
   const bool supported_world = participant_count == 2 ||
                                participant_count == 4 ||
                                participant_count == 6 || participant_count == 8;
-  const bool custom = supported_world && bytes % 16 == 0 &&
-                      bytes < custom_all_reduce_max_bytes(
-                                  tuner.compute_capability, participant_count);
+  const bool custom =
+      supported_world && bytes % 16 == 0 &&
+      bytes < custom_all_reduce_max_bytes(tuner.min_compute_capability,
+                                          participant_count);
   const bool symmetric_memory =
       !custom && supported_world && tuner.declared && bytes % 4 == 0 &&
-      bytes < symmetric_memory_max_bytes(tuner.compute_capability,
+      bytes < symmetric_memory_max_bytes(tuner.min_compute_capability,
                                          participant_count);
   if (!custom) {
     // Symmetric memory's row holds its own copies in and out of its buffer;

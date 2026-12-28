@@ -9,6 +9,8 @@ import json
 import pytest
 
 from tests.builders import timed_sim_call
+from tests.fakes import FakeHostProfile
+from ultrasim.frontend.compute_modeling.pricing import DevicePricing
 from ultrasim.frontend.host_cost import Phase, Term
 from ultrasim.frontend.task import TaskResult, firing_metrics, write_outputs
 
@@ -25,9 +27,7 @@ def test_firing_metrics_weight_uses():
             timed_sim_call(compute_s=1.0, collective_s=0.5, uses=2),
             timed_sim_call(compute_s=0.25, collective_s=0.0, uses=1),
         ),
-        pricer=None,
-        host_profile=None,
-        label_to_ms={},
+        gpu_model_to_pricing={},
     )
     assert firing_metrics(result) == {
         "launches": 3,
@@ -37,11 +37,24 @@ def test_firing_metrics_weight_uses():
     }
 
 
+def build_priced_result(label_to_ms: dict) -> TaskResult:
+    """A result priced on rank 0's H20 at `label_to_ms`, and on an H100 at 9 ms of `custom`."""
+    host = FakeHostProfile("h20/host_costs.csv", [])
+    return TaskResult(
+        (),
+        (),
+        {
+            "H20": DevicePricing(set(), host, label_to_ms),
+            "H100": DevicePricing(set(), host, {"custom": 9.0}),
+        },
+    )
+
+
 def test_outputs_keep_label_summed_below_zero(tmp_path):
     # an excess read on two token lines is kept below 0, since it is data: its label's share too
     results = {
-        "prefill": TaskResult((), (), None, None, {"measured": 2.0, "interpolated": -0.5}),
-        "decode": TaskResult((), (), None, None, {"measured": 1.0}),
+        "prefill": build_priced_result({"measured": 2.0, "interpolated": -0.5}),
+        "decode": build_priced_result({"measured": 1.0}),
     }
 
     write_outputs(tmp_path, {}, results, True, True, "")

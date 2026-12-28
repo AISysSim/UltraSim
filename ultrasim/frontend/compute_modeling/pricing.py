@@ -46,7 +46,7 @@ import json
 import math
 import re
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Set
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -685,34 +685,58 @@ UNCALIBRATED_GPU = "uncalibrated_gpu"
 ACCELERATOR_FIELDS = ("peak_tflops_mm", "peak_memory_bandwidth_GBps", "multiprocessor_count")
 
 
+# The point of a machine whose calibration measured no `workspace_bytes` of a math library: a fact
+# of the machine and of no GPU model, though each GPU model's peak memory reads it.
+WORKSPACE_POINT = ("workspace_bytes", "", "scratch_bytes")
+
+
+@dataclass(frozen=True)
+class DevicePricing:
+    """How one simulation's work was priced on one GPU model."""
+
+    unmeasured_points: Set[tuple[str, str, str]]
+    """The op calls priced or sized with no measurement (`OpCallPricer.unmeasured_points`), and
+    `WORKSPACE_POINT`; it may still grow while the simulation runs."""
+    host_profile: object
+    """The `HostProfile` the work read, which holds the rows it lacks."""
+    label_to_ms: Mapping[str, float]
+    """The device ms of the work at each pricing label, each price counted as many times as the
+    work runs it."""
+
+
+def calculate_label_fractions(label_to_ms: Mapping[str, float]) -> dict[str, float]:
+    """The share of the device time `label_to_ms` at each pricing label, by label; empty for no
+    device time."""
+    total_ms = sum(label_to_ms.values())
+    return {label: ms / total_ms for label, ms in sorted(label_to_ms.items()) if total_ms}
+
+
 def build_pricing_report(
     is_calibrated: bool,
-    unmeasured_points,
-    hosts,
+    gpu_models_and_pricings: Iterable[tuple[str, DevicePricing]],
     label_to_ms: Mapping[str, float],
     are_memory_units_measured: bool,
 ) -> dict:
     """The metrics of how a simulation's times were priced: `calibrated`, `is_calibrated` (whether
-    a calibration run holds the GPU, `MachineProfile.is_calibrated`); `unmeasured_points`, the op
-    calls an efficiency model priced (each distinct (op directory, key, mode) of the sets
-    `unmeasured_points`, one a pricer, `OpCallPricer.unmeasured_points`) and the host rows no
-    calibration measured (each distinct (table, row) of the host profiles' `unmeasured`), plus one
-    for memory units read from the default calibration or estimated (`are_memory_units_measured`
-    false); and
-    `label_to_time_fraction`, the share of the simulation's device time at each pricing label
-    (`measured`, `interpolated`, an efficiency model's label, `measured_efficiency`; `custom` for
-    the times of a caller's pricer, `ultrasim.Pricer`), from the device ms it charged at each
-    (`label_to_ms`, its results' `TaskResult.label_to_ms` summed)."""
-    point_count = len(set().union(*unmeasured_points))
-    point_count += len({(each.profile, row) for each in hosts for row in each.unmeasured})
-    point_count += 0 if are_memory_units_measured else 1
-    total_ms = sum(label_to_ms.values())
+    a calibration run holds every GPU model of its ranks, `MachineProfile.is_calibrated`);
+    `unmeasured_points`, the count of what no calibration measured: each GPU model's op calls
+    priced by an efficiency model (each distinct (op directory, key, mode)) and its CUDA terms, and
+    once for the machine each host category row, the workspaces of its math library and its memory
+    units (`are_memory_units_measured` false); and `label_to_time_fraction`, the share of the
+    device time of rank 0 (`label_to_ms`) at each pricing label (`measured`, `interpolated`, an
+    efficiency model's label, `measured_efficiency`; `custom` for the times of a caller's pricer,
+    `ultrasim.Pricer`)."""
+    points = set()
+    for gpu_model, pricing in gpu_models_and_pricings:
+        for point in pricing.unmeasured_points:
+            points.add((None if point == WORKSPACE_POINT else gpu_model, point))
+        for row in pricing.host_profile.unmeasured:
+            is_gpu_model_row = row.startswith("cuda ")
+            points.add((gpu_model if is_gpu_model_row else None, pricing.host_profile.profile, row))
     return {
         "calibrated": is_calibrated,
-        "unmeasured_points": point_count,
-        "label_to_time_fraction": {
-            label: ms / total_ms for label, ms in sorted(label_to_ms.items()) if total_ms
-        },
+        "unmeasured_points": len(points) + (0 if are_memory_units_measured else 1),
+        "label_to_time_fraction": calculate_label_fractions(label_to_ms),
     }
 
 

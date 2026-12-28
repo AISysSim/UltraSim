@@ -15,16 +15,26 @@ import json
 import shutil
 import tempfile
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import NamedTuple
 
+from ultrasim.engine.simulation.report import format_device_section
+from ultrasim.frontend.compute_capability import parse_compute_capability
+from ultrasim.frontend.compute_modeling.pricing import DevicePricing
 from ultrasim.frontend.serving.experiment import model_config
-from ultrasim.frontend.task import TaskResult, write_outputs
+from ultrasim.frontend.task import (
+    TaskResult,
+    calculate_rank_compute_s,
+    report_device,
+    write_outputs,
+)
+from ultrasim.machine_profile import build_gpu_model_to_ranks
 from ultrasim.workload import read_workload
 
 from .batch import Batch, equal_rows
 from .megatron.engine import (
+    MegatronDevice,
     MegatronEngine,
     build_megatron_parallelism,
     copy_term,
@@ -93,57 +103,86 @@ class MegatronTrainingTask:
     def run(self, firing: TrainingFiring) -> TaskResult:
         engine = self.engine
         report = engine.cost(firing.batch, firing.loads)
-        phases = mini_batch_chain(report, engine, firing.batch, engine.host_profile)
+        phases = mini_batch_chain(report, engine, firing.batch)
         counts = host_counts(engine.train, engine.optimizer_steps, firing.batch.micro_batches)
-        return task_result(report, phases, engine.host_profile, counts["mini_batches"])
+        return task_result(report, phases, engine.rank_devices, counts["mini_batches"])
 
 
-def task_result(report: dict, phases: tuple, host_profile, mini_batch_count: int) -> TaskResult:
+def task_result(
+    report: dict, phases: tuple, devices: Iterable[MegatronDevice], mini_batch_count: int
+) -> TaskResult:
     """A firing's result from its merged report (`MegatronEngine.cost`): each micro-batch launch
-    used as many times as its engine launch entry counts, the pricer and `host_profile` read; the
-    device ms priced at each label and of each operator, the micro-batches'
-    (`micro_batch_label_to_ms`, `micro_batch_operator_to_ms`) and each mini-batch scope's run
-    `mini_batch_count` times, as the chain charges them (`mini_batch_chain`); and the traced rank's
-    FLOPs, the micro-batches' alone."""
+    used as many times as its engine launch entry counts; how each of the ranks' `devices` priced
+    it, rank 0's first; the device ms priced at each label of a GPU model and of each operator of
+    rank 0, the micro-batches' and each mini-batch scope's run `mini_batch_count` times, as the
+    chain charges them (`mini_batch_chain`); and the traced rank's FLOPs, the micro-batches'
+    alone."""
     charged = zip(report["sim_calls"], report["engine_launches"], strict=True)
     sim_calls = tuple(dataclasses.replace(call, uses=count) for call, (count, _) in charged)
-    label_to_ms = Counter(report["micro_batch_label_to_ms"])
-    for label, ms in report["mini_batch_label_to_ms"].items():
-        label_to_ms[label] += ms * mini_batch_count
+    gpu_model_to_pricing = {}
+    for device in dict.fromkeys(devices):
+        label_to_ms = Counter(report["micro_batch_gpu_model_to_label_to_ms"][device.gpu_model])
+        mini_batch_label_to_ms = report["mini_batch_gpu_model_to_label_to_ms"][device.gpu_model]
+        for label, ms in mini_batch_label_to_ms.items():
+            label_to_ms[label] += ms * mini_batch_count
+        gpu_model_to_pricing[device.gpu_model] = DevicePricing(
+            device.pricer.op_call_pricer.unmeasured_points, device.host_profile, dict(label_to_ms)
+        )
     operator_to_ms = Counter(report["micro_batch_operator_to_ms"])
     for operator, ms in report["mini_batch_operator_to_ms"].items():
         operator_to_ms[operator] += ms * mini_batch_count
     return TaskResult(
         phases,
         sim_calls,
-        report["pricer"],
-        host_profile,
-        dict(label_to_ms),
+        gpu_model_to_pricing,
         rank_hardware_flops=report["micro_batch_hardware_flops"],
         rank_model_flops=report["micro_batch_model_flops"],
         operator_to_ms=dict(operator_to_ms),
     )
 
 
-def busiest_server_ranks(config: Path, world_size: int) -> int:
-    """The most of the `world_size` training ranks one server of the config's machine holds: the
-    ranks that share that server's host and PCIe. Rank r is on the config's r-th GPU, so a job of
-    fewer ranks than the config's GPUs counts only the GPUs its ranks hold. Every server's ranks
-    copy and step their equal shards at once, so the server with the most of them finishes last;
-    servers may hold unequal counts."""
+def list_busiest_servers(config: Path, world_size: int) -> list[list[int]]:
+    """The ranks of each server of the config's machine that holds the most of the `world_size`
+    training ranks: the ranks that share that server's host and PCIe. Rank r is on the config's r-th
+    GPU, so a job of fewer ranks than the config's GPUs counts only the GPUs its ranks hold. Every
+    server's ranks copy and step their equal shards at once, so of servers of the same GPU models
+    one with the most of them finishes last; servers may hold unequal counts."""
     from ultrasim.engine.config.physical_topology import resolve_physical_topology
     from ultrasim.engine.config.sim_config import SimConfig
 
     topology = SimConfig.from_path(config).physical_topology
     servers = resolve_physical_topology(topology).gpu_servers[:world_size].tolist()
-    return max(Counter(servers).values())
+    server_to_ranks: dict[int, list[int]] = {}
+    for rank, server in enumerate(servers):
+        server_to_ranks.setdefault(server, []).append(rank)
+    most_ranks = max(len(ranks) for ranks in server_to_ranks.values())
+    return [ranks for ranks in server_to_ranks.values() if len(ranks) == most_ranks]
 
 
-def mini_batch_chain(report: dict, engine, batch, profile) -> tuple:
+def list_host_step_terms(
+    device: MegatronDevice, server_ranks: int, offloaded_bytes: int, mini_batches: int
+) -> tuple:
+    """The (gradient_copy, cpu_adam, parameter_copy) terms of an optimizer whose host steps
+    `offloaded_bytes` of fp32 shard a mini-batch, `server_ranks` ranks of the server at once, at
+    `device`'s CUDA terms."""
+    profile = device.host_profile
+    copied_bytes = offloaded_bytes * mini_batches
+    shard_elements = offloaded_bytes // main_element_bytes
+    local = does_step_locally(server_ranks, shard_elements, profile)
+    adam_term = offloaded_step_term("cpu_adam_step", server_ranks, local)
+    copy_back_term = offloaded_step_term("h2d_pageable_under_adam", server_ranks, local)
+    return (
+        profile.cuda(*copy_term("d2h_pinned", server_ranks), copied_bytes, "train_pcie"),
+        profile.cuda(*adam_term, shard_elements * mini_batches, "train_host"),
+        profile.cuda(*copy_back_term, copied_bytes, "train_pcie"),
+    )
+
+
+def mini_batch_chain(report: dict, engine, batch) -> tuple:
     """Megatron's chain of a training firing (`train_step`) of `engine` on `batch`, each phase
-    Σ count × unit (`profile`, the `HostProfile`) over the firing's counts (`host_counts`,
-    `optimizer_shard`): prepare (each buffer's bucket issue over its gradient bytes, none under
-    `overlap_grad_reduce`, whose bucket launches the trace holds with their host time) →
+    Σ count × unit (the `HostProfile` of `engine.rank_devices`) over the firing's counts
+    (`host_counts`, `optimizer_shard`): prepare (each buffer's bucket issue over its gradient bytes,
+    none under `overlap_grad_reduce`, whose bucket launches the trace holds with their host time) →
     forward_backward (the engine's launches, `report`'s, an `ultrasim` term) → gradient_copy (the
     host share's fp32 gradients to pinned memory, at the rate of every training GPU of the node
     copying at once, `copy_term`) → cpu_adam (the host share's elements)
@@ -153,14 +192,15 @@ def mini_batch_chain(report: dict, engine, batch, profile) -> tuple:
     training rank of the node stepping at once, at the local arm when the node's NUMA node holds
     the ranks' state and the remote arm when not (`does_step_locally`, `offloaded_step_term`), the
     node being the server of `engine.config` that holds the most of its ranks
-    (`busiest_server_ranks`), a term with no count and a phase with no work left out, and the CUDA
-    terms of an offloaded optimizer (`list_offloaded_optimizer_terms`) read only where the host
-    steps a share; gradient_zeroing before prepare and gradient_sync after forward_backward, each a
-    mini-batch (megatron-core 0.16.1 training.py:1612-1619). The three mini-batch parts are the
-    engine's launches of their traced scopes (`report["mini_batch"]`); a training firing whose
-    report holds no gradient zeroing, gradient sync or optimizer step raises `KeyError`. Host phases
-    are on `train_host`, copies on `train_pcie`, the engine's on its `gpu_set`. An optimizer split
-    between the host and the GPU is
+    (`list_busiest_servers`), each of the three at the slowest unit over the GPU models of its
+    ranks, since the mini-batch ends when the last rank does, a term with no count and a phase with
+    no work left out, and the CUDA terms of an offloaded optimizer
+    (`list_offloaded_optimizer_terms`) read only where the host steps a share; gradient_zeroing
+    before prepare and gradient_sync after forward_backward, each a mini-batch (megatron-core 0.16.1
+    training.py:1612-1619). The three mini-batch parts are the engine's launches of their traced
+    scopes (`report["mini_batch"]`); a training firing whose report holds no gradient zeroing,
+    gradient sync or optimizer step raises `KeyError`. Host phases are on `train_host`, copies on
+    `train_pcie`, the engine's on its `gpu_set`. An optimizer split between the host and the GPU is
     refused. Returns `tuple[Phase, ...]`."""
     from ultrasim.frontend.host_cost import Phase, Term
 
@@ -169,6 +209,8 @@ def mini_batch_chain(report: dict, engine, batch, profile) -> tuple:
     offloaded_bytes, _ = optimizer_shard(report["parameters"], engine.parallelism, fraction)
     mini_batches = counts["mini_batches"]
     host, pcie, gpus = "train_host", "train_pcie", engine.gpu_set
+    # the bucket issue is a category row, which every GPU model of the machine shares
+    profile = engine.rank_devices[0].host_profile
     if engine.train and 0 < fraction < 1:
         raise NotImplementedError(
             f"optimizer_offload_fraction {fraction}: HybridDeviceOptimizer's split between the "
@@ -178,16 +220,16 @@ def mini_batch_chain(report: dict, engine, batch, profile) -> tuple:
         name: launch["finish_ns"] / 1e9 for name, launch in report["mini_batch"].items()
     }
     gradient_copy, cpu_adam, parameter_copy = (), (), ()
-    copied_bytes = offloaded_bytes * mini_batches
-    if copied_bytes:
-        server_ranks = busiest_server_ranks(engine.config, engine.parallelism["world_size"])
-        shard_elements = offloaded_bytes // main_element_bytes
-        local = does_step_locally(server_ranks, shard_elements, profile)
-        adam_term = offloaded_step_term("cpu_adam_step", server_ranks, local)
-        copy_back_term = offloaded_step_term("h2d_pageable_under_adam", server_ranks, local)
-        gradient_copy = (profile.cuda(*copy_term("d2h_pinned", server_ranks), copied_bytes, pcie),)
-        cpu_adam = (profile.cuda(*adam_term, shard_elements * mini_batches, host),)
-        parameter_copy = (profile.cuda(*copy_back_term, copied_bytes, pcie),)
+    if offloaded_bytes * mini_batches:
+        servers = list_busiest_servers(engine.config, engine.parallelism["world_size"])
+        devices = dict.fromkeys(engine.rank_devices[rank] for ranks in servers for rank in ranks)
+        device_terms = [
+            list_host_step_terms(device, len(servers[0]), offloaded_bytes, mini_batches)
+            for device in devices
+        ]
+        gradient_copy, cpu_adam, parameter_copy = (
+            (max(terms, key=lambda term: term.unit_s),) for terms in zip(*device_terms, strict=True)
+        )
     # under `overlap_grad_reduce` the bucket reduces are launches of the closing micro-batch, each
     # issued at its own host time: the trace owns their issue
     gradient_bytes = 0
@@ -285,7 +327,7 @@ def list_cuda_terms(experiment, profile) -> tuple[str, ...]:
     with tempfile.TemporaryDirectory() as work:
         config = Path(work) / "config.json"
         config.write_text(json.dumps(sim_config(experiment, profile)), encoding="utf-8")
-        server_ranks = busiest_server_ranks(config, len(training.gpus))
+        server_ranks = len(list_busiest_servers(config, len(training.gpus))[0])
     return (*RECORDING_CUDA_TERMS, *list_offloaded_optimizer_terms(server_ranks))
 
 
@@ -310,16 +352,14 @@ def training_firing(
     experiment,
     config: Path,
     train: bool,
-    pricer,
-    host_profile,
+    compute_capability: tuple[int, int] | None,
+    rank_devices: tuple[MegatronDevice, ...] = (),
     launcher=None,
-    eager_kernel_gap_ns: float | None = None,
 ) -> tuple[MegatronEngine, TrainingFiring]:
     """A firing's engine (`train` or not) on Megatron's own step (`megatron.step.megatron_record`),
-    costed on `pricer` (`operator_cost.RecordingOpCallPricer`), `host_profile` and
-    `eager_kernel_gap_ns` (None: an engine that only traces) with its programs on `launcher`, and
-    its firing at uniform routing: one micro-batch's rows and each optimizer step's
-    micro-batches."""
+    traced at `compute_capability`, that of rank 0's GPU model, and costed on `rank_devices` (empty:
+    an engine that only traces) with its programs on `launcher`, and its firing at uniform routing:
+    one micro-batch's rows and each optimizer step's micro-batches."""
     from .megatron.step import megatron_record
 
     training = experiment.training
@@ -396,10 +436,9 @@ def training_firing(
         offload_fraction,
         "train",
         megatron_record,
-        pricer=pricer,
-        host_profile=host_profile,
+        compute_capability=compute_capability,
+        rank_devices=rank_devices,
         launcher=launcher,
-        eager_kernel_gap_ns=eager_kernel_gap_ns,
         is_optimizer_precision_aware=is_optimizer_precision_aware,
     )
     rows = equal_rows(sequences, sequence_tokens)
@@ -417,18 +456,19 @@ def sim_config(experiment, profile) -> dict:
     return profile.sim_config(gpus)
 
 
-def calculate_utilization(result: TaskResult, world_size: int, peak_flops_per_s: float) -> dict:
-    """The FLOPs of `result`'s forward and backward passes on `world_size` ranks that each run the
-    traced rank's work, and their fractions of what the ranks' accelerators compute at
-    `peak_flops_per_s` in the result's time, host phases included. A fraction above 1 is a
-    calibration defect, reported as it is."""
+def calculate_utilization(result: TaskResult, rank_peak_flops_per_s: list[float]) -> dict:
+    """The FLOPs of `result`'s forward and backward passes on the ranks, which each run the traced
+    rank's work, and their fractions of what the ranks' accelerators compute at their peaks,
+    `rank_peak_flops_per_s`, in the result's time, host phases included; `peak_flops_per_s` is rank
+    0's. A fraction above 1 is a calibration defect, reported as it is."""
+    world_size = len(rank_peak_flops_per_s)
     hardware_flops = result.rank_hardware_flops * world_size
     model_flops = result.rank_model_flops * world_size
-    capacity_flops = peak_flops_per_s * world_size * result.seconds
+    capacity_flops = sum(rank_peak_flops_per_s) * result.seconds
     return {
         "model_flops": model_flops,
         "hardware_flops": hardware_flops,
-        "peak_flops_per_s": peak_flops_per_s,
+        "peak_flops_per_s": rank_peak_flops_per_s[0],
         "mfu": model_flops / capacity_flops,
         "hfu": hardware_flops / capacity_flops,
     }
@@ -465,10 +505,20 @@ def run_training(experiment, profile, out: Path, launcher) -> dict:
 
         return run_torchtitan_training(experiment, profile, out, launcher)
     require("training")
-    gpu_model = profile.get_rank_gpu_model(experiment.rank_gpus)
-    accelerator = profile.accelerator(gpu_model)
-    pricer = build_recording_pricer(profile, gpu_model)
-    host_profile = profile.host_profile(gpu_model)
+    rank_gpu_models = profile.list_rank_gpu_models(experiment.rank_gpus)
+    gpu_model_to_ranks = build_gpu_model_to_ranks(rank_gpu_models)
+    gpu_model_to_accelerator = {
+        gpu_model: profile.accelerator(gpu_model) for gpu_model in gpu_model_to_ranks
+    }
+    gpu_model_to_device = {
+        gpu_model: MegatronDevice(
+            gpu_model,
+            build_recording_pricer(profile, gpu_model),
+            profile.host_profile(gpu_model),
+            accelerator["eager_kernel_gap_ns"],
+        )
+        for gpu_model, accelerator in gpu_model_to_accelerator.items()
+    }
     work = Path(tempfile.mkdtemp(prefix="ultrasim-train-"))
     try:
         config = work / "config.json"
@@ -479,10 +529,9 @@ def run_training(experiment, profile, out: Path, launcher) -> dict:
                 experiment,
                 config,
                 train,
-                pricer,
-                host_profile,
-                launcher=launcher,
-                eager_kernel_gap_ns=accelerator["eager_kernel_gap_ns"],
+                parse_compute_capability(gpu_model_to_accelerator[rank_gpu_models[0]]),
+                tuple(gpu_model_to_device[gpu_model] for gpu_model in rank_gpu_models),
+                launcher,
             )
             batch = firing.batch
             print(
@@ -498,20 +547,39 @@ def run_training(experiment, profile, out: Path, launcher) -> dict:
     non_torch_bytes, is_non_torch_measured = experiment.memory.trainer_non_torch_bytes, True
     if non_torch_bytes is None:
         non_torch_bytes, is_non_torch_measured = profile.get_trainer_non_torch_bytes()
-    peak_memory = calculate_peak_with_scratch(
-        recording, pricer.op_call_pricer, profile.workspace_bytes
-    )
-    metrics = {f"{name}_s": result.seconds for name, result in results.items()}
     train_step = results["train_step"]
-    peak_flops_per_s = accelerator["peak_tflops_mm"] * 1e12
-    metrics |= calculate_utilization(train_step, engine.parallelism["world_size"], peak_flops_per_s)
-    metrics |= report_memory(peak_memory, non_torch_bytes, accelerator["gpu_memory_bytes"])
+    rank_compute_s = calculate_rank_compute_s(train_step, len(rank_gpu_models))
+    gpu_model_to_peak_memory, gpu_model_to_memory, devices = {}, {}, {}
+    for gpu_model, ranks in gpu_model_to_ranks.items():
+        accelerator = gpu_model_to_accelerator[gpu_model]
+        gpu_model_to_peak_memory[gpu_model] = calculate_peak_with_scratch(
+            recording,
+            gpu_model_to_device[gpu_model].pricer.op_call_pricer,
+            profile.workspace_bytes,
+        )
+        gpu_model_to_memory[gpu_model] = report_memory(
+            gpu_model_to_peak_memory[gpu_model], non_torch_bytes, accelerator["gpu_memory_bytes"]
+        )
+        devices[gpu_model] = report_device(
+            ranks,
+            [rank_compute_s[rank] for rank in ranks],
+            accelerator,
+            gpu_model_to_memory[gpu_model],
+            train_step.gpu_model_to_pricing[gpu_model].label_to_ms,
+        )
+    metrics = {f"{name}_s": result.seconds for name, result in results.items()}
+    metrics |= calculate_utilization(
+        train_step, [devices[gpu_model]["peak_flops_per_s"] for gpu_model in rank_gpu_models]
+    )
+    metrics |= gpu_model_to_memory[rank_gpu_models[0]]
+    metrics["devices"] = devices
     return write_outputs(
         out,
         metrics,
         results,
-        profile.is_calibrated(gpu_model),
+        all(profile.is_calibrated(gpu_model) for gpu_model in gpu_model_to_ranks),
         is_non_torch_measured,
         format_operator_section(train_step.operator_to_ms)
-        + format_memory_section(peak_memory, non_torch_bytes),
+        + format_memory_section(gpu_model_to_peak_memory[rank_gpu_models[0]], non_torch_bytes)
+        + format_device_section(devices),
     )

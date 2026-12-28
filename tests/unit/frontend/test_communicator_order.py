@@ -52,7 +52,9 @@ def simulate(step, second_matmul_ns: int):
     durations_ns = [
         next(matmul_ns) if operation.name.startswith("mm") else 0 for operation in step.operations
     ]
-    op_graph = step.op_graph(durations_ns, [0] * len(durations_ns), {})
+    op_graph = step.op_graph(
+        [durations_ns] * WORLD_SIZE, [[0] * len(durations_ns)] * WORLD_SIZE, {}
+    )
     program = SimProgram.compile(op_graph, mesh_config(WORLD_SIZE))
     timeline = FlowEngine().simulate(program)
     listed = read_op_graph(op_graph).operations(0)

@@ -150,24 +150,26 @@ NcclTuner decode_tuner(const int64_t* words, int64_t word_count,
   tuner.declared = true;
   tuner.channels = words[0];
   tuner.bw_intra_gbps = words[1] / 1e6;
-  tuner.compute_capability = words[2];
-  tuner.step_link_latency_ns = words[3];
-  tuner.nvls_enabled = words[4] != 0;
-  tuner.payload_mtu_bytes = words[5];
-  tuner.data_header_bytes = words[6];
-  tuner.net_channels = words[7];
-  tuner.cpu_vendor = words[8];
-  tuner.ring_graph = decode_graph(words + 9);
-  tuner.tree_graph = decode_graph(words + 14);
+  tuner.step_link_latency_ns = words[2];
+  tuner.nvls_enabled = words[3] != 0;
+  tuner.payload_mtu_bytes = words[4];
+  tuner.data_header_bytes = words[5];
+  tuner.net_channels = words[6];
+  tuner.cpu_vendor = words[7];
+  tuner.ring_graph = decode_graph(words + 8);
+  tuner.tree_graph = decode_graph(words + 13);
   for (int64_t function = 0; function < NCCL_FUNCTION_COUNT; ++function) {
-    tuner.algorithm_enable[function] = words[19 + 2 * function];
-    tuner.protocol_enable[function] = words[20 + 2 * function];
+    tuner.algorithm_enable[function] = words[18 + 3 * function];
+    tuner.protocol_enable[function] = words[19 + 3 * function];
+    tuner.is_protocol_set[function] = words[20 + 3 * function] != 0;
   }
-  tuner.net_step_link_latency_ns = words[29];
-  tuner.ring_rows_declared = words[30] != 0;
-  tuner.ring_graph.latency_inter_us = words[31] / 1e6;
-  tuner.tree_graph.latency_inter_us = words[32] / 1e6;
-  tuner.tree_merged_channels = words[33];
+  tuner.net_step_link_latency_ns = words[33];
+  tuner.ring_rows_declared = words[34] != 0;
+  tuner.ring_graph.latency_inter_us = words[35] / 1e6;
+  tuner.tree_graph.latency_inter_us = words[36] / 1e6;
+  tuner.tree_merged_channels = words[37];
+  // One word a rank to the end.
+  tuner.rank_compute_capabilities.assign(words + 38, words + word_count);
   tuner.membus_tick_ns = membus_tick_ns;
   tuner.table = read_collective_table(table_rows, table_row_count);
   return tuner;
@@ -198,7 +200,7 @@ double bus_bandwidth_gbps(const NcclTuner& tuner, int64_t kind,
   const double channels = static_cast<double>(tuner.channels);
   // One node: NCCL's N1 column, and the LL cap by GPU generation
   // (tuning.cc:233-240).
-  const int generation = compute_capability_index(tuner.compute_capability);
+  const int generation = compute_capability_index(tuner.min_compute_capability);
   const double ll_max_bw_gbps = ll_max_bws[generation][0];
   double bus_gbps = tuner.bw_intra_gbps;
   if (algorithm == TUNER_RING) {
@@ -246,13 +248,24 @@ int64_t nccl_function_index(int64_t kind) {
   }
 }
 
-// Whether the launch environment's masks enable this (algorithm, protocol)
-// for the collective's function; every one when `masked` is false.
-bool enabled_by_environment(const NcclTuner& tuner, int64_t kind,
-                            int64_t algorithm, int64_t protocol, bool masked) {
+// Whether NCCL enables this (algorithm, protocol) for the collective's function
+// under the launch environment, or with `masked` false under none. Where
+// NCCL_PROTO does not set the function's protocols, NCCL's default leaves LL128
+// off for a communicator whose ranks' compute capabilities differ
+// (`ncclTopoTuneModel`, `minCompCap == maxCompCap`).
+bool is_enabled(const NcclTuner& tuner, int64_t kind, int64_t algorithm,
+                int64_t protocol, bool masked) {
   using namespace nccl_tuning;
   const int64_t function = nccl_function_index(kind);
-  if (function < 0 || !masked) {
+  if (function < 0) {
+    return true;
+  }
+  const bool is_default = !masked || !tuner.is_protocol_set[function];
+  if (is_default && protocol == proto_ll128 &&
+      tuner.min_compute_capability != tuner.max_compute_capability) {
+    return false;
+  }
+  if (!masked) {
     return true;
   }
   const int64_t nccl_algorithm = algorithm == TUNER_TREE   ? algo_tree
@@ -350,7 +363,7 @@ double graph_bus_gbps(const NcclTuner& tuner, int64_t kind, int64_t algorithm,
       algorithm == TUNER_TREE ? tuner.tree_graph : tuner.ring_graph;
   const int nodes_column =
       node_count <= 2 ? static_cast<int>(node_count) - 1 : 2;
-  const int generation = compute_capability_index(tuner.compute_capability);
+  const int generation = compute_capability_index(tuner.min_compute_capability);
   const double ll_max_bw_gbps =
       ll_max_bws[tuner.cpu_vendor == CPU_VENDOR_AMD ? 1 : 0][nodes_column];
   const double channels = static_cast<double>(graph.channels);
@@ -425,7 +438,7 @@ std::optional<std::pair<int64_t, int64_t>> choose_multi_node(
       continue;
     }
     for (int64_t protocol = 0; protocol < 3; ++protocol) {
-      if (!enabled_by_environment(tuner, kind, algorithm, protocol, masked)) {
+      if (!is_enabled(tuner, kind, algorithm, protocol, masked)) {
         continue;
       }
       double bandwidth_gbps =
@@ -437,7 +450,7 @@ std::optional<std::pair<int64_t, int64_t>> choose_multi_node(
         // The ring's plateau (`ncclTopoGetAlgoTime`).
         if (protocol == proto_simple && all_reduce &&
             message_bytes / (tuner.net_channels * n) >= 64) {
-          latency_us *= tuner.compute_capability < 80 ? 1.9 : 1.4;
+          latency_us *= tuner.min_compute_capability < 80 ? 1.9 : 1.4;
         }
       } else {
         bandwidth_gbps *= 0.5;
@@ -481,7 +494,7 @@ std::optional<std::pair<int64_t, int64_t>> choose_one_node(
     }
     for (int64_t protocol = 0; protocol < 3; ++protocol) {
       if ((algorithm == TUNER_NVLS && protocol != 2) ||
-          !enabled_by_environment(tuner, kind, algorithm, protocol, masked)) {
+          !is_enabled(tuner, kind, algorithm, protocol, masked)) {
         continue;
       }
       double bus_gbps = bus_bandwidth_gbps(tuner, kind, algorithm, protocol, n);

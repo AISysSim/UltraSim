@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
+from ultrasim.frontend.compute_modeling.pricing import DevicePricing
 from ultrasim.frontend.host_cost import Phase, Term
 from ultrasim.frontend.serving import gate_log
 from ultrasim.frontend.task import SimCall, TaskResult
@@ -854,7 +855,11 @@ class ServingSession:
         return TaskResult(
             self.phases(name, gpu_set),
             sim_calls,
-            self.engine.step_pricer,
-            self.engine.host_profile,
-            dict(self.label_to_ms),
+            {
+                self.engine.gpu_model: DevicePricing(
+                    self.engine.step_pricer.op_call_pricer.unmeasured_points,
+                    self.engine.host_profile,
+                    dict(self.label_to_ms),
+                )
+            },
         )
