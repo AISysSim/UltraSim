@@ -48,6 +48,22 @@ def test_simulate_rejects_serving_several_gpu_models(tmp_path, capsys):
     assert not list(out.iterdir())
 
 
+def test_simulate_rejects_serving_on_machine_of_several_gpu_models(tmp_path, capsys):
+    machine = machine_profile_dir(
+        tmp_path,
+        accelerators={"H20": h20_accelerator, "H100": h20_accelerator},
+        gpu_types=["H20", "H100"],
+    )
+    declared = serving_mapping([{"role": "both", "gpus": [0]}])
+    declared["hardware"] = {"gpus": 2, "machine_profile": str(machine)}
+    path = experiment_yaml(tmp_path, declared)
+    out = tmp_path / "out"
+
+    assert main(["simulate", "--input", str(path), "--out", str(out)]) == 2
+    assert "several GPU models ['H20', 'H100']" in capsys.readouterr().out
+    assert not list(out.iterdir())
+
+
 def test_summary_only_rebuilds_sweep(tmp_path):
     sweep = {"grid": {"hardware.network.payload_mtu_bytes": [1000, 2000, 4096]}}
     experiment = chakra_et_experiment(
