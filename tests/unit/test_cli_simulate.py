@@ -123,6 +123,23 @@ def test_steps_report_training():
     ]
 
 
+def test_steps_report_device_memory():
+    devices = {
+        "H20": {"memory_fit": "ok"},
+        "H100": {
+            "peak_memory_bytes": 77 * 2**30,
+            "memory_capacity_bytes": 80 * 2**30,
+            "memory_fit": "at_risk",
+        },
+    }
+
+    assert steps_report({"devices": devices}).splitlines() == [
+        "SimReport(",
+        "  memory_fit       = at_risk   # H100: peak 77.00 of 80.00 GiB",
+        ")",
+    ]
+
+
 def test_steps_report_serving():
     metrics = {
         "requests": 16,

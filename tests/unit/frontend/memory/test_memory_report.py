@@ -6,6 +6,7 @@
 import pytest
 
 from ultrasim.frontend.memory import PeakMemory, report_memory
+from ultrasim.frontend.task import report_device
 
 
 @pytest.mark.parametrize(
@@ -43,3 +44,23 @@ def test_kv_cache_takes_no_margin(activation_bytes, memory_fit):
     peak_memory = PeakMemory({"parameters": 10, "activations": activation_bytes, "kv_cache": 50})
     metrics = report_memory(peak_memory, non_torch_bytes=20, gpu_memory_bytes=100)
     assert metrics["memory_fit"] == memory_fit
+
+
+def test_device_report_compares_own_capacity():
+    peak_memory = PeakMemory({"activations": 1_500})
+
+    def report(capacity_bytes: int) -> dict:
+        memory = report_memory(peak_memory, non_torch_bytes=0, gpu_memory_bytes=capacity_bytes)
+        accelerator = {"peak_tflops_mm": 2, "gpu_memory_bytes": capacity_bytes}
+        return report_device([0, 2], [0.5, 0.25], accelerator, memory, {"measured": 3, "b": 1})
+
+    assert report(1_000)["memory_fit"] == "out_of_memory"
+    assert report(2_000) == {
+        "ranks": [0, 2],
+        "compute_s": [0.5, 0.25],
+        "peak_flops_per_s": 2e12,
+        "peak_memory_bytes": 1_500,
+        "memory_capacity_bytes": 2_000,
+        "memory_fit": "ok",
+        "label_to_time_fraction": {"b": 0.25, "measured": 0.75},
+    }

@@ -23,7 +23,9 @@ def test_toy_layer_model_traces(group, collective_count):
     with tracing.record(world_size=2, model=model) as workload:
         model(torch.randn(32, 64))
     operation_count = len(workload.operations)
-    records = op_graph_records(workload.op_graph([1] * operation_count, [0] * operation_count, {}))
+    records = op_graph_records(
+        workload.op_graph([[1] * operation_count] * 2, [[0] * operation_count] * 2, {})
+    )
 
     # one call a block's all-reduce, its ranks (0, 1) one group, launched by both
     collective_sizes = [

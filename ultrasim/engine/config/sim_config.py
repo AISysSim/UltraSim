@@ -88,8 +88,8 @@ class SimConfig:
     # NCCL's channel count for the node. Declared, the lowering chooses each collective's algorithm
     # and protocol as NCCL's tuner does, from NCCL 2.27.3's tuning tables carried in nccl_tuner.cc
     # and the machine section's own facts (the GPU-switch link's bandwidth and wire delay, the
-    # ranks' GPU model's compute capability, the collective tables it names, which price each call);
-    # absent, SimAI's size rule and the ring. The H20 NVSwitch configs declare 32,
+    # ranks' GPU models' compute capabilities, the collective tables it names, which price each
+    # call); absent, SimAI's size rule and the ring. The H20 NVSwitch configs declare 32,
     # NCCL_MAX_NCHANNELS.
     nccl_channels: int | None = None
     # Whether NCCL's tuner may choose NVLS; the H20 node's image sets NCCL_NVLS_ENABLE=0.
@@ -117,8 +117,7 @@ class SimConfig:
     # launch line sets.
     nccl_env: Mapping | None = None
     # The serving loop's engine instances on this machine (`declarations` in
-    # `ultrasim.frontend.serving.loop`, which validates it). The lowering reads from it only which
-    # GPUs run a rank, whose GPU model NCCL's tuner reads.
+    # `ultrasim.frontend.serving.loop`, which validates it). The lowering does not read it.
     serving: Mapping | None = None
 
     @classmethod
@@ -290,12 +289,12 @@ _GRAPH_FIELDS = (
 NCCL_TUNER_LIBRARIES = (("NCCL", "2.27.3"), ("TCCL", "2.28.7"))
 
 
-def nccl_enable_masks(nccl_env: Mapping) -> tuple[tuple[int, int], ...]:
-    """NCCL's `algoEnable` and `protoEnable` under `nccl_env`, one (algorithm bits, protocol bits)
-    pair a function of `NCCL_FUNCTIONS`. Unset, NCCL enables every algorithm and protocol (LL128
-    by its default rule, which the tuner takes as enabled). Raises `ValueError` for a key no
-    modelled setting reads, for `NCCL_NVLS_ENABLE` (the profile's `nccl_nvls_enabled`), for
-    `NCCL_IB_QPS_PER_CONNECTION` other than "1", and for a value NCCL's parser refuses."""
+def nccl_enable_masks(nccl_env: Mapping) -> tuple[tuple[int, int, bool], ...]:
+    """NCCL's `algoEnable` and `protoEnable` under `nccl_env`, one (algorithm bits, protocol bits,
+    whether `NCCL_PROTO` sets them) a function of `NCCL_FUNCTIONS`. Unset, NCCL enables every
+    algorithm and protocol, LL128 by its default rule, which the tuner applies. Raises `ValueError`
+    for a key no modelled setting reads, for `NCCL_NVLS_ENABLE` (the profile's `nccl_nvls_enabled`),
+    for `NCCL_IB_QPS_PER_CONNECTION` other than "1", and for a value NCCL's parser refuses."""
     for key, value in nccl_env.items():
         if key == "NCCL_NVLS_ENABLE":
             raise ValueError(
@@ -317,15 +316,25 @@ def nccl_enable_masks(nccl_env: Mapping) -> tuple[tuple[int, int], ...]:
         )
     algorithms = _parse_nccl_list("NCCL_ALGO", nccl_env.get("NCCL_ALGO"), NCCL_ALGORITHMS)
     protocols = _parse_nccl_list("NCCL_PROTO", nccl_env.get("NCCL_PROTO"), NCCL_PROTOCOLS)
-    return tuple(zip(algorithms, protocols))
+    return tuple(
+        (
+            _build_every_mask(NCCL_ALGORITHMS) if algorithm_mask is None else algorithm_mask,
+            _build_every_mask(NCCL_PROTOCOLS) if protocol_mask is None else protocol_mask,
+            protocol_mask is not None,
+        )
+        for algorithm_mask, protocol_mask in zip(algorithms, protocols)
+    )
 
 
-def _parse_nccl_list(name: str, text: str | None, elements: tuple[str, ...]) -> list[int]:
+def _build_every_mask(elements: tuple[str, ...]) -> int:
+    return (1 << len(elements)) - 1
+
+
+def _parse_nccl_list(name: str, text: str | None, elements: tuple[str, ...]) -> list[int | None]:
     """NCCL's `parseList`: `[prefix:][^]element,...` entries split by `;`, a prefix a function
     name and only the first entry without one; `^` enables all but the listed elements. One bit
-    mask a function, names compared without case."""
-    every = (1 << len(elements)) - 1
-    masks = [every] * len(NCCL_FUNCTIONS)
+    mask a function, None for a function no entry sets, names compared without case."""
+    masks: list[int | None] = [None] * len(NCCL_FUNCTIONS)
     if text is None:
         return masks
     entries = [entry for entry in text.split(";") if entry]
@@ -364,7 +373,7 @@ def _nccl_element_mask(named: str, element_list: str, elements: tuple[str, ...])
         if token.lower() not in lowered:
             raise ValueError(f"{named}: {token!r} is none of {', '.join(elements)}")
         listed |= 1 << lowered.index(token.lower())
-    return listed if enabling else ((1 << len(elements)) - 1) & ~listed
+    return listed if enabling else _build_every_mask(elements) & ~listed
 
 
 def nccl_net_graphs(declared: Mapping) -> dict:

@@ -174,11 +174,12 @@ class FakeServingEngine:
     `routing_draw` when it is not 0;
     `kv_bytes(tokens)` returns `token_count_to_kv_bytes[tokens]`; `read_start()` and
     `output_read(has_connector)` return `read_start` and `output_read`; `route_loads` changes
-    nothing. `host_profile` is a real `HostProfile` (`builders.host_tables`). Attributes: `name`,
-    `parallelism`, `config_path`, `work`, `host_profile`, `step_pricer`, `async_scheduling`,
-    `block_tokens`, `graph_kernel_gap_ns`, `costs`, `scheduler`, `route_loads`, `read_start`,
-    `output_read`, `step_shape`, `timing`, `predict_attention_cost`, `moe_excess_ns`,
-    `routing_draw_ns`, `kv_bytes`."""
+    nothing. `host_profile` is a real `HostProfile` (`builders.host_tables`). A `step_pricer` of
+    None is one that has priced nothing. Attributes: `name`, `gpu_model`, `parallelism`,
+    `config_path`, `work`, `host_profile`, `step_pricer`, `async_scheduling`, `block_tokens`,
+    `graph_kernel_gap_ns`, `costs`, `scheduler`, `route_loads`, `read_start`, `output_read`,
+    `step_shape`, `timing`, `predict_attention_cost`, `moe_excess_ns`, `routing_draw_ns`,
+    `kv_bytes`."""
 
     def __init__(
         self,
@@ -209,7 +210,9 @@ class FakeServingEngine:
         self.config_path = Path(config_path)
         self.work = types.SimpleNamespace(name=str(work_directory))
         self.host_profile = host_profile
-        self.step_pricer = step_pricer
+        self.gpu_model = "H20"
+        op_call_pricer = types.SimpleNamespace(unmeasured_points=set())
+        self.step_pricer = step_pricer or types.SimpleNamespace(op_call_pricer=op_call_pricer)
         self.async_scheduling = async_scheduling
         self.block_tokens = block_tokens
         self.graph_kernel_gap_ns = graph_kernel_gap_ns

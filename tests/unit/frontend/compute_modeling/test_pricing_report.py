@@ -9,6 +9,8 @@ import pytest
 
 from tests import fakes
 from ultrasim.frontend.compute_modeling.pricing import (
+    WORKSPACE_POINT,
+    DevicePricing,
     OpCallPricer,
     ProfiledOpCall,
     ProfilingTable,
@@ -39,11 +41,13 @@ def test_pricing_report_counts_unmeasured_points():
     # the device ms the simulation charged at each label, each priced call as often as it ran
     label_to_ms = {"measured": 3.0, "fallback_efficiency": 1.0}
 
+    pricing = DevicePricing(points, host, label_to_ms)
+
     report = build_pricing_report(
-        True, [points], [host], label_to_ms, are_memory_units_measured=False
+        True, [("H20", pricing)], label_to_ms, are_memory_units_measured=False
     )
     report_twice = build_pricing_report(
-        True, [points, points], [host, host], label_to_ms, are_memory_units_measured=False
+        True, [("H20", pricing)] * 2, label_to_ms, are_memory_units_measured=False
     )
 
     # the two estimated calls, the three host rows and the memory units
@@ -64,6 +68,25 @@ def test_pricing_report_counts_a_host_row_once_for_instances_of_one_calibration(
         fakes.FakeHostProfile("h100/host_costs.csv", ["host a"]),
     ]
 
-    report = build_pricing_report(True, (), instances, {}, are_memory_units_measured=True)
+    report = build_pricing_report(
+        True,
+        [("H20", DevicePricing(set(), instance, {})) for instance in instances],
+        {},
+        are_memory_units_measured=True,
+    )
 
     assert report["unmeasured_points"] == 3
+
+
+def test_pricing_report_counts_each_gpu_model():
+    host = fakes.FakeHostProfile("node/host_costs.csv", ["host a", "cuda c"])
+    points = {("aten.mm", "[1]", "kernel_only"), WORKSPACE_POINT}
+    pricings = [
+        (gpu_model, DevicePricing(points, host, {"measured": 1.0})) for gpu_model in ("H20", "H100")
+    ]
+
+    report = build_pricing_report(True, pricings, {}, are_memory_units_measured=False)
+
+    # the call and the CUDA term on each GPU model; the host's row, the workspaces and the memory
+    # units once for the machine
+    assert report["unmeasured_points"] == 2 + 2 + 3

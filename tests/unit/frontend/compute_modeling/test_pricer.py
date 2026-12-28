@@ -475,11 +475,12 @@ def test_trace_warns_by_time_source(machine, uncalibrated_machine, capsys):
     pricer_warning = capsys.readouterr().out
 
     assert default_warning.startswith("WARNING this simulation is uncalibrated: ")
-    assert "every op call time is a datasheet estimate" in default_warning
+    assert "every op call time of its ranks is a datasheet estimate" in default_warning
     assert pricer_warning == (
-        "WARNING this simulation is uncalibrated: no calibration holds a run of its GPU. Its "
-        "operation times, the host's time to issue each operation and to wait for the device, and "
-        "its scratch bytes come from the pricer given in pricers of MachineProfile.from_path\n"
+        "WARNING this simulation is uncalibrated: no calibration holds a run of B200. The "
+        "operation times of its ranks, the host's time to issue each operation and to wait for the "
+        "device, and its scratch bytes come from the pricer given in pricers of "
+        "MachineProfile.from_path\n"
     )
 
 

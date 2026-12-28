@@ -165,7 +165,7 @@ never times compute, and the tables never time communication.
   refuses it.** An op call that an efficiency model prices counts as an unmeasured point
   (`metrics.json["unmeasured_points"]`), and the simulation reports the share of its device time at
   each label (`label_to_time_fraction`). A user who never calibrates still gets a simulation, and
-  its first line says it is uncalibrated.
+  its first lines name each GPU model that is uncalibrated.
   A GPU with no table of its own is priced on the default calibration's GPU table: it reads none of that
   table's times, because another GPU's times do not carry, and its efficiency models learn at the
   shipped GPU's peaks.

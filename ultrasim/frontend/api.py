@@ -10,26 +10,36 @@ from __future__ import annotations
 from pathlib import Path
 
 from ultrasim.experiment import Experiment
-from ultrasim.machine_profile import MachineProfile
+from ultrasim.machine_profile import (
+    CALIBRATE_HINT,
+    CALLER_PRICER_HINT,
+    MachineProfile,
+    build_gpu_model_to_ranks,
+)
 from ultrasim.result import Result
 
 
 def run_resolved(experiment: Experiment, out: Path, launcher) -> Result:
     """One resolved serving or training experiment run into `out`, its programs executed by
-    `launcher`, its metrics holding `calibrated` and `unmeasured_points`; one whose GPU no
-    calibration run holds prints `warn_uncalibrated`'s line first."""
+    `launcher`, its metrics holding `calibrated` and `unmeasured_points`;
+    `warn_uncalibrated` prints a line first for each GPU model of its ranks that no calibration run
+    holds. Raises `ValueError` for a serving experiment on several GPU models."""
     from .compute_capability import parse_compute_capability, set_compute_capability
     from .serving.experiment import run_serving
     from .training.experiment import run_training
 
     profile = machine_profile(experiment)
-    gpu_model = profile.get_rank_gpu_model(experiment.rank_gpus)
+    if experiment.serving is not None:
+        profile.get_rank_gpu_model(experiment.rank_gpus)
+    gpu_model_to_ranks = build_gpu_model_to_ranks(
+        profile.list_rank_gpu_models(experiment.rank_gpus)
+    )
     (out / "experiment.resolved.yaml").write_text(experiment.to_yaml(), encoding="utf-8")
     set_compute_capability(
-        parse_compute_capability(profile.accelerator(gpu_model)),
+        parse_compute_capability(profile.accelerator(next(iter(gpu_model_to_ranks)))),
         does_trace_vllm=experiment.serving is not None,
     )
-    warn_uncalibrated(profile.is_calibrated(gpu_model))
+    warn_uncalibrated(profile, gpu_model_to_ranks)
     if experiment.serving is not None:
         return Result(out, run_serving(experiment, profile, out, launcher))
     return Result(out, run_training(experiment, profile, out, launcher))
@@ -47,27 +57,27 @@ def machine_profile(experiment: Experiment) -> MachineProfile:
 def kernel_config(experiment: Experiment):
     """The config a resolved experiment's programs execute on less the `serving` section, which no
     cubin reads: the machine whole for serving, cut to `training.gpus` for training. Their cubin
-    is built from it alone, so it is read here without a framework. Raises `ValueError` for ranks
-    on several GPU models (`MachineProfile.get_rank_gpu_model`)."""
+    is built from it alone, so it is read here without a framework. Raises `ValueError` for a
+    serving experiment on several GPU models (`MachineProfile.get_rank_gpu_model`)."""
     from ultrasim.engine.config.sim_config import SimConfig, config_format
 
     profile = machine_profile(experiment)
     if experiment.serving is None:
         declared = profile.sim_config(experiment.training.gpus)
     else:
+        profile.get_rank_gpu_model(experiment.rank_gpus)
         declared = {"format": config_format, **profile.config()}
-    profile.get_rank_gpu_model(experiment.rank_gpus)
     return SimConfig.from_dict(declared, profile.path / "machine.json")
 
 
-def warn_uncalibrated(calibrated: bool, has_caller_pricer: bool = False) -> None:
-    """One `WARNING` line for a simulation whose GPU no calibration run holds: its op call times
-    are datasheet estimates, or with `has_caller_pricer` those of the pricer the machine profile
-    was given for it."""
-    from ultrasim.machine_profile import CALLER_PRICER_HINT, calibrate_hint
-
-    if not calibrated:
-        print(f"WARNING {CALLER_PRICER_HINT if has_caller_pricer else calibrate_hint}", flush=True)
+def warn_uncalibrated(machine: MachineProfile, gpu_model_to_ranks: dict[str, list[int]]) -> None:
+    """One `WARNING` line for each GPU model of a simulation's ranks (`gpu_model_to_ranks`) that no
+    calibration run of `machine` holds: its op call times are datasheet estimates, or those of the
+    pricer `machine` was given for it."""
+    for gpu_model, ranks in gpu_model_to_ranks.items():
+        if not machine.is_calibrated(gpu_model):
+            hint = CALLER_PRICER_HINT if gpu_model in machine.pricers else CALIBRATE_HINT
+            print(f"WARNING {hint.format(gpu_model=gpu_model, rank=ranks[0])}", flush=True)
 
 
 def trace(
@@ -83,24 +93,20 @@ def trace(
     the step (each call returns a `Traces`); `model`, built outside on the meta device, runs on fake
     tensors on `device` (`tracing.record`). Every operation the block runs on the device is
     recorded, in a module or not: the block is the step that is simulated. A `world_size` above the
-    machine's GPUs is refused, and so are GPUs of several GPU models. A `machine` whose GPU no
-    calibration run holds prints `warn_uncalibrated`'s line first. `rank` is the recorded rank;
-    `device` is the fake tensors' device. The pricer of the GPUs' GPU model
-    (`MachineProfile.build_pricer`) gives each operation its time on the device, its host time and
-    its scratch bytes. Returns the object that is the `with` block or the decorator. Raises
-    `MissingExtraError` (an `ImportError`) when the `serving` and `training` extras' frameworks are
-    both absent, and `ValueError` for a `world_size` above the machine's GPUs or GPUs of several GPU
-    models; the end of the block, or the decorated step, raises `ValueError` for a value that a
-    caller's pricer may not return (`ultrasim.Pricer`), and `NotImplementedError` for a recording
-    with a compiled region."""
+    machine's GPUs is refused. `warn_uncalibrated` prints a line first for each GPU model of the
+    GPUs that no calibration run holds. `rank` is the recorded rank; `device` is the fake tensors'
+    device. The pricer of each rank's GPU model (`MachineProfile.build_pricer`) gives each of its
+    operations its time on the device, its host time and its scratch bytes. Returns the object that
+    is the `with` block or the decorator. Raises `MissingExtraError` (an `ImportError`) when the
+    `serving` and `training` extras' frameworks are both absent, and `ValueError` for a `world_size`
+    above the machine's GPUs; the end of the block, or the decorated step, raises `ValueError` for a
+    value that a caller's pricer may not return (`ultrasim.Pricer`), and `NotImplementedError` for a
+    recording with a compiled region."""
     from . import require
 
     require("serving", "training")
     from .tracing import Tracing
 
     tracing = Tracing(machine, world_size, rank, model, device, is_block_code_recorded=True)
-    warn_uncalibrated(
-        machine.is_calibrated(tracing.gpu_model),
-        has_caller_pricer=tracing.gpu_model in machine.pricers,
-    )
+    warn_uncalibrated(machine, build_gpu_model_to_ranks(tracing.rank_gpu_models))
     return tracing

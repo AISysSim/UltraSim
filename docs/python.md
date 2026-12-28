@@ -145,8 +145,12 @@ if __name__ == "__main__":
     print(result.metrics["program_finish_ns"], pricer.unpriced_count)
 ```
 
-After the block ends, `trace` calls each method once for each operation that the method is asked about, in the order
-of the recording. A pricer reads the operation and must not change it. It can rely on these fields, and on no others:
+Give one pricer for each device that you want to price. A rank takes the times of the device that its GPU names, so the
+ranks of one trace can be on several devices. A device without a pricer of yours uses UltraSim's GPU pricing.
+
+After the block ends, `trace` calls each method of the pricer of each device that has a rank. It makes one call for each
+operation that the method is asked about, in the order of the recording, also when several ranks are on the device. A
+pricer reads the operation and must not change it. It can rely on these fields, and on no others:
 
 | Field | Type | Content |
 | --- | --- | --- |

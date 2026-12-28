@@ -85,28 +85,103 @@ def _mixed_machine() -> dict:
     return machine
 
 
-def test_tuner_reads_serving_ranks_gpu_model():
+def test_tuner_reads_communicator_ranks():
     workload = collective(CollectiveKind.ALL_REDUCE, 4, 4_096, group=[0, 1])
-    instance = {"engine": "vllm", "role": "both", "tensor_parallel": 2, "gpus": [0, 1]}
-    settings = {
-        "payload_mtu_bytes": 1_000,
-        "nccl_channels": 32,
-        "serving": {"instances": [instance]},
-    }
+    settings = {"payload_mtu_bytes": 1_000, "nccl_channels": 32}
     one_gpu_model = nvswitch_machine(4, server_count=2, compute_capability="9.0")
 
     mixed = SimProgram.compile(workload, machine_config(_mixed_machine(), **settings))
     expected = SimProgram.compile(workload, machine_config(one_gpu_model, **settings))
 
+    # the V100s of the other server are no ranks of the collective
     assert mixed == expected
 
 
-def test_tuner_rejects_several_gpu_models():
-    workload = collective(CollectiveKind.ALL_REDUCE, 4, 4_096, group=[0, 1])
-    tuned = machine_config(_mixed_machine(), payload_mtu_bytes=1_000, nccl_channels=32)
-    untuned = machine_config(_mixed_machine(), payload_mtu_bytes=1_000)
+def _choose_ring_protocol(compute_capabilities: list[str], size: int, **nccl_env) -> str:
+    """The protocol NCCL's tuner chooses for a ring all-reduce of `size` bytes over the GPUs of one
+    server, one of each of `compute_capabilities`, each the GPU model `V<compute capability>`."""
+    machine = nvswitch_machine(len(compute_capabilities))
+    machine["accelerators"] = {
+        f"V{capability}": {"compute_capability": capability} for capability in compute_capabilities
+    }
+    for node, capability in zip(machine["topology"]["nodes"], compute_capabilities):
+        node["gpu_type"] = f"V{capability}"
+    config = machine_config(
+        machine,
+        payload_mtu_bytes=1_000,
+        nccl_channels=32,
+        nccl_env={"NCCL_ALGO": "Ring", **nccl_env},
+    )
+    workload = collective(CollectiveKind.ALL_REDUCE, len(compute_capabilities), size)
+    ((_, _, _, algorithm, protocol, *_),) = SimProgram.compile(workload, config).tuner_choices
+    assert algorithm == 0
+    return ("LL", "LL128", "Simple")[protocol]
 
-    with pytest.raises(ProgramError, match=r"several GPU models \['H20', 'V100'\]"):
+
+def test_tuner_takes_lowest_compute_capability():
+    # at 1 MiB the two generations' LL bandwidths choose apart
+    assert _choose_ring_protocol(["9.0", "9.0"], 2**20) == "LL"
+    assert _choose_ring_protocol(["7.0", "7.0"], 2**20) == "Simple"
+    assert _choose_ring_protocol(["9.0", "7.0"], 2**20) == "Simple"
+    assert _choose_ring_protocol(["7.0", "9.0"], 2**20) == "Simple"
+
+
+@pytest.mark.parametrize(
+    ("protocols", "chosen"),
+    [
+        pytest.param(None, "Simple", id="default"),
+        pytest.param("LL,LL128,Simple", "LL128", id="named"),
+        # NCCL sets every protocol but the listed one, LL128 among them
+        pytest.param("^Simple", "LL128", id="excluded_other"),
+        # sets no protocol of an all-reduce
+        pytest.param("broadcast:LL128", "Simple", id="other_function"),
+    ],
+)
+def test_tuner_leaves_ll128_off(protocols, chosen):
+    nccl_env = {} if protocols is None else {"NCCL_PROTO": protocols}
+
+    assert _choose_ring_protocol(["9.0"] * 4, 2**22, **nccl_env) == "LL128"
+    assert _choose_ring_protocol(["9.0", "9.0", "9.0", "7.0"], 2**22, **nccl_env) == chosen
+
+
+def test_tuner_rejects_undeclared_compute_capability():
+    workload = collective(CollectiveKind.ALL_REDUCE, 4, 4_096, group=[2, 3])
+    machine = _mixed_machine()
+    del machine["accelerators"]["V100"]["compute_capability"]
+    tuned = machine_config(machine, payload_mtu_bytes=1_000, nccl_channels=32)
+    untuned = machine_config(machine, payload_mtu_bytes=1_000)
+
+    with pytest.raises(ProgramError, match="rank 2's declares none"):
         SimProgram.compile(workload, tuned)
     # a machine whose collectives no tuner chooses reads no datasheet
     SimProgram.compile(workload, untuned)
+
+
+def test_run_resolved_writes_devices(tmp_path):
+    device = {
+        "ranks": [0, 1],
+        "compute_s": [0.5, 0.25],
+        "peak_flops_per_s": 1e12,
+        "peak_memory_bytes": 3 * 2**29,
+        "memory_capacity_bytes": 2**30,
+        "memory_fit": "out_of_memory",
+        "label_to_time_fraction": {"interpolated": 0.25, "measured": 0.75},
+    }
+    traces = Traces(
+        collective(CollectiveKind.ALL_REDUCE, 2, 4_096),
+        mesh_config(2, payload_mtu_bytes=1_000),
+        memory_section="memory\n",
+        devices={"H20": device},
+    )
+
+    result = run_resolved(traces, tmp_path, FlowLauncher())
+
+    assert result.metrics["devices"] == {"H20": device}
+    assert (tmp_path / "breakdown.md").read_text(encoding="utf-8") == """memory
+
+## GPU models
+
+| GPU model | ranks | compute_s | peak GiB | memory GiB | memory fit | time by label |
+| --- | --- | --- | --- | --- | --- | --- |
+| H20 | 0, 1 | 0.5000, 0.2500 | 1.50 | 1.00 | out_of_memory | interpolated 0.250, measured 0.750 |
+"""

@@ -25,9 +25,11 @@ It gets there in one of two ways.
 computation: no weights are loaded and no tensor is computed. It records the operations and the
 collectives that each rank calls. It then gives every GPU operation a duration from the
 [calibration](calibration.md) of the GPU you chose, and adds the time the host spends between
-them. For your own PyTorch code, the durations of the operations and the host time to issue them
-can instead come from a [pricer](python.md#use-your-own-pricer) that you give to the machine
-profile. The frontend also follows the structure of
+them. The machine profile names the [GPU model](experiment-yaml.md#gpu-models) of each GPU. The
+recording is timed once for each GPU model, and each rank takes the times of its own. The
+operation graph holds only the durations. It has no field for the GPU model. For your own PyTorch
+code, the durations of the operations and the host time to issue them can instead come from a
+[pricer](python.md#use-your-own-pricer) that you give to the machine profile. The frontend also follows the structure of
 the framework itself, such as the training step of Megatron or the scheduler of vLLM, so that a
 serving experiment batches and schedules its requests the way vLLM does. The memory that the
 model holds is estimated here too.

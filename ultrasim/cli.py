@@ -21,9 +21,9 @@ writes `summary.md` (`ultrasim.sweep`). Several YAMLs run through one scheduler,
 directory `<index>` under `--out`, with `summary.md` listing them. The command exits 1 when any
 simulation failed.
 
-A resolved experiment whose GPU no calibration run holds (`hardware.calibrations`, then the default
-calibration) estimates its op call times from the datasheet and prints one `WARNING` line first
-(`ultrasim.frontend.api.warn_uncalibrated`).
+A resolved experiment estimates the op call times of each GPU model of its ranks that no calibration
+run holds (`hardware.calibrations`, then the default calibration) from the datasheet, and prints one
+`WARNING` line for each first (`ultrasim.frontend.api.warn_uncalibrated`).
 
 A refused experiment (an unknown or unset field) prints `REFUSED` and exits 2 before anything is
 simulated.
@@ -269,7 +269,8 @@ def _print_steps(metrics: dict, out: Path, _flows: bool) -> None:
 def steps_report(metrics: dict) -> str:
     """A training or serving simulation's `metrics.json` in the layout of the `SimReport` a
     chakra_et or simai experiment prints: the simulated time, rank 0's compute and collective
-    seconds, the serving latencies and the memory verdict."""
+    seconds, the serving latencies, the memory verdict of rank 0's GPU model, and a line for each
+    GPU model whose memory does not fit with its margin."""
     lines = ["SimReport("]
     for name, firing in metrics.get("firings", {}).items():
         if "makespan_s" in metrics:
@@ -295,6 +296,13 @@ def steps_report(metrics: dict) -> str:
             f"  peak_memory_gib  = {metrics['peak_memory_bytes'] / 2**30:,.2f}"
             f"   # {metrics['memory_fit']}"
         )
+    for gpu_model, device in metrics.get("devices", {}).items():
+        if device["memory_fit"] != "ok":
+            lines.append(
+                f"  memory_fit       = {device['memory_fit']}   # {gpu_model}: peak "
+                f"{device['peak_memory_bytes'] / 2**30:,.2f} of "
+                f"{device['memory_capacity_bytes'] / 2**30:,.2f} GiB"
+            )
     return "\n".join(lines + [")"])
 
 
