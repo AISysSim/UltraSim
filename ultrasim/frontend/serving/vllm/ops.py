@@ -17,31 +17,15 @@ from __future__ import annotations
 
 from ultrasim.frontend.compute_modeling.op_registry import Op, register_op
 from ultrasim.frontend.compute_modeling.pricing import (
+    DTYPE_TO_ELEMENT_BYTES,
     AttentionEfficiency,
     MlaAttentionEfficiency,
+    count_key_tensor_elements,
     get_key_part,
+    get_key_tensor_bytes,
 )
 
 ELEMENT_BYTES = 2
-
-# The bytes of an element of each dtype a key or a KV cache names, by its torch name: a cpu-only
-# reader imports no torch
-DTYPE_TO_ELEMENT_BYTES = {
-    "bool": 1,
-    "uint8": 1,
-    "int8": 1,
-    "float8_e4m3fn": 1,
-    "float8_e4m3fnuz": 1,
-    "float8_e5m2": 1,
-    "float8_e5m2fnuz": 1,
-    "float16": 2,
-    "bfloat16": 2,
-    "int16": 2,
-    "float32": 4,
-    "int32": 4,
-    "float64": 8,
-    "int64": 8,
-}
 
 
 def kv_dtype(kv_spec) -> str:
@@ -213,19 +197,6 @@ class UnifiedMlaAttention(Op):
 
 # The bytes of one slot a new token is written to (vLLM's int64 slot mapping)
 SLOT_BYTES = 8
-
-
-def count_key_tensor_elements(value) -> int:
-    """The elements of a key's tensor (`("tensor", dtype, shape, strides)`)."""
-    elements = 1
-    for size in value[2]:
-        elements *= size
-    return elements
-
-
-def get_key_tensor_bytes(value) -> int:
-    """The bytes of a key's tensor (`("tensor", dtype, shape, strides)`) at its dtype."""
-    return count_key_tensor_elements(value) * DTYPE_TO_ELEMENT_BYTES[value[1]]
 
 
 def calculate_cache_write_bytes(written: list, cache_dtype: str) -> int:
