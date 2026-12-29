@@ -9,11 +9,11 @@ of the GPU's table, `operators/<gpu>/<run id>/`, under its key template (`build_
 
 A call is measured kernel-only (3 warmup calls, then 5 calls each in a profiler scope: the GPU
 kernels launched inside it, their count the same on every call or the call refused; the L2 flushed
-before each timed call of an attention op or a library op, whose replay holds one argument set
-(`is_l2_flushed`), other calls on argument sets rotated past twice the L2; median), and, where a
-simulation reads it from a CUDA graph's replay, graph-replay. No mode times the host's issue: a
-step prices it by the host-issue law (`serving.vllm.step.issue_bound_ms`). Every call is one gpu's
-GPU kernels: no collective is timed or modelled here."""
+before each timed call of an attention op or a TE permutation launch, whose replay holds one
+argument set (`is_l2_flushed`), other calls on argument sets rotated past twice the L2; median),
+and, where a simulation reads it from a CUDA graph's replay, graph-replay. No mode times the host's
+issue: a step prices it by the host-issue law (`serving.vllm.step.issue_bound_ms`). Every call is
+one gpu's GPU kernels: no collective is timed or modelled here."""
 
 from __future__ import annotations
 
@@ -346,7 +346,7 @@ def _pooled_sets(first: tuple) -> tuple[list, int]:
     """`first`'s argument set and its copies, `_cold_sets` of them up to REPLAY_SETS: each tensor's
     storage repeated in one pool a tensor, each set its views at the next copy, as `_cold_views`
     lays out a maker's buffers, since a set of separate tensors would take as many allocations;
-    with one set's bytes."""
+    with one set's bytes. A set past twice the L2 is the only set, and is `first` itself."""
     import torch
     from torch.utils._pytree import tree_flatten, tree_unflatten
 
@@ -358,6 +358,8 @@ def _pooled_sets(first: tuple) -> tuple[list, int]:
     ]
     set_bytes = sum(base.untyped_storage().nbytes() for base in bases)
     count = min(_cold_sets(max(set_bytes, 1)), REPLAY_SETS)
+    if count == 1:
+        return [first], set_bytes
     pools = [base.reshape(-1).repeat(count) for base in bases]
     sets = []
     for copy in range(count):
@@ -1782,15 +1784,43 @@ def _get_recorded_packet(name: str):
     return getattr(torch.ops.fsdp, name) if packet is None else packet
 
 
+def _build_rotated_replay(function, first: tuple):
+    """A call of `function` on the next of the argument sets of `first`, its (positional, keywords),
+    rotated past twice the L2 (`_pooled_sets`), the outputs of its last calls held past twice the
+    L2, so each call reads its inputs and writes its output as the step does, from memory. The
+    replay carries `set_bytes`, one argument set's bytes, which a graph sizes its calls by
+    (`build_op_call_graph_calls`)."""
+    import torch
+    from torch.utils._pytree import tree_leaves
+
+    pooled, set_bytes = _pooled_sets(first)
+    sets = itertools.cycle(pooled)
+    held = []
+
+    def replay():
+        arguments, named = next(sets)
+        output = function(*arguments, **named)
+        if not held:
+            output_bytes = sum(
+                leaf.nbytes for leaf in tree_leaves(output) if isinstance(leaf, torch.Tensor)
+            )
+            held.append(
+                collections.deque(maxlen=min(_cold_sets(max(output_bytes, 1)), REPLAY_SETS))
+            )
+        held[0].append(output)
+        return output
+
+    replay.set_bytes = set_bytes
+    return replay
+
+
 def _build_aten_op_call_replay(call: UnprofiledOpCall):
     """The aten call a key records (`[overload, positional, keywords]`) on seeded tensors of its
     dtypes, shapes and strides, its integer indices valid for the axis each indexes
     (`_index_bounds`), an index write's 0-dim value on the CPU as the step passes it
-    (`_INDEX_WRITES`); its calls rotate over argument sets past twice the L2 (`_pooled_sets`) and
-    hold their outputs past twice the L2. The replay carries `set_bytes`,
-    one argument set's bytes, which a graph sizes its calls by (`build_op_call_graph_calls`)."""
+    (`_INDEX_WRITES`); its calls rotate over argument sets and hold their outputs past twice the L2
+    (`_build_rotated_replay`)."""
     import torch
-    from torch.utils._pytree import tree_leaves
 
     parts = json.loads(call.key)
     packet, _, overload = parts[0].partition(".")
@@ -1834,25 +1864,7 @@ def _build_aten_op_call_replay(call: UnprofiledOpCall):
         [argument(name, value) for name, value in zip(names, positional)],
         {name: argument(name, value) for name, value in keywords.items()},
     )
-    pooled, set_bytes = _pooled_sets(first)
-    sets = itertools.cycle(pooled)
-    held = []
-
-    def replay():
-        arguments, named = next(sets)
-        output = function(*arguments, **named)
-        if not held:
-            output_bytes = sum(
-                leaf.nbytes for leaf in tree_leaves(output) if isinstance(leaf, torch.Tensor)
-            )
-            held.append(
-                collections.deque(maxlen=min(_cold_sets(max(output_bytes, 1)), REPLAY_SETS))
-            )
-        held[0].append(output)
-        return output
-
-    replay.set_bytes = set_bytes
-    return replay
+    return _build_rotated_replay(function, first)
 
 
 def _build_recorded_argument(value, generator):
@@ -1914,7 +1926,8 @@ def _build_recorded_call_replay(call: UnprofiledOpCall):
     """A call of TE's or apex's pybind functions or flash-attention's custom ops on its key's
     arguments rebuilt (`_build_recorded_argument`), after the import that loads it
     (`_find_replay_library`); a packed attention call's `cu_seqlens` (its 1-D int32 tensors, the
-    query's and the KV's in turn) hold its key's rows (`_build_packed_offsets`)."""
+    query's and the KV's in turn) hold its key's rows (`_build_packed_offsets`). Its calls rotate
+    over argument sets and hold their outputs past twice the L2 (`_build_rotated_replay`)."""
     import importlib
 
     import torch
@@ -1948,7 +1961,7 @@ def _build_recorded_call_replay(call: UnprofiledOpCall):
     else:
         path, _, attribute = name.rpartition(".")
         function = getattr(importlib.import_module(path), attribute)
-    return lambda: function(*positional, **keywords)
+    return _build_rotated_replay(function, (positional, keywords))
 
 
 # The experts a token is routed to where a TE permutation launch's key does not give it: the
@@ -2023,16 +2036,12 @@ _ATTENTION_OP_DIRECTORIES = (
 def is_l2_flushed(op_directory: str) -> bool:
     """Whether the L2 is flushed before each timed call of `op_directory`, so each repetition reads
     its inputs as the step does, from memory: an attention op's replay reads one paged KV cache, and
-    a replay on recorded arguments (`_build_recorded_call_replay`, a TE permutation launch's) one
-    set of them. An aten call and a fused group's copy rotate their argument sets past twice
-    the L2 instead."""
+    a TE permutation launch's one set of buffers. An aten call, a library op's call on its recorded
+    arguments and a fused group's copy rotate their argument sets past twice the L2 instead: a
+    call after the flush finds the L2 full of the flush's written lines, which no step leaves."""
     from ultrasim.frontend.training.megatron.ops import PERMUTATION_LAUNCH_OPS
 
-    return (
-        op_directory in _ATTENTION_OP_DIRECTORIES
-        or op_directory in PERMUTATION_LAUNCH_OPS
-        or _find_replay_library(op_directory) is not None
-    )
+    return op_directory in _ATTENTION_OP_DIRECTORIES or op_directory in PERMUTATION_LAUNCH_OPS
 
 
 def build_op_call_replay(call: UnprofiledOpCall):
@@ -2060,9 +2069,9 @@ def build_op_call_replay(call: UnprofiledOpCall):
 
 def build_op_call_graph_calls(call: UnprofiledOpCall) -> list:
     """The calls `measure_captured_graph_ms` captures for `call`: `graph_calls` of them, each on the
-    next buffer set (a fused kernel's copy and an aten call on their own rotated sets, sized by one
-    set; an MLA call on its own latent cache; any other call built again on its own buffers and
-    paged KV caches)."""
+    next buffer set (a fused kernel's copy, an aten call and a library op's call on their own
+    rotated sets, sized by one set; an MLA call on its own latent cache; any other call built again
+    on its own buffers and paged KV caches)."""
     import torch
 
     l2_bytes = torch.cuda.get_device_properties(0).L2_cache_size
@@ -2089,6 +2098,12 @@ def build_op_call_graph_calls(call: UnprofiledOpCall) -> list:
         return [on_cache(cache) for cache in caches]
     if call.op_directory.startswith("aten.") and call.op_directory not in _OP_DIRECTORY_TO_REPLAY:
         replay = _build_aten_op_call_replay(call)
+        return [replay] * graph_calls(max(replay.set_bytes, 1), l2_bytes)
+    if (
+        call.op_directory not in _OP_DIRECTORY_TO_REPLAY
+        and _find_replay_library(call.op_directory) is not None
+    ):
+        replay = _build_recorded_call_replay(call)
         return [replay] * graph_calls(max(replay.set_bytes, 1), l2_bytes)
     layer_bytes = 0
     if call.op_directory in ("vllm.moe_forward", "vllm.moe_forward_shared"):

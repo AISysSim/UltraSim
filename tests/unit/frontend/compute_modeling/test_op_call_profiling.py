@@ -229,13 +229,13 @@ def test_key_templates_pair_by_weights():
 @pytest.mark.parametrize(
     "op_directory, is_flushed",
     [
-        # replays of one argument set: a paged KV cache, a library op's recorded arguments
+        # replays of one argument set: a paged KV cache, a TE permutation launch's buffers
         ("vllm.unified_attention_with_output", True),
-        ("transformer_engine_torch.generic_gemm", True),
-        ("transformer_engine_torch.multi_tensor_adam", True),
-        ("flash_attn._flash_attn_varlen_backward", True),
         ("transformer_engine.common.triton.permutation._permute_kernel", True),
         # replays that rotate their argument sets past twice the L2
+        ("transformer_engine_torch.generic_gemm", False),
+        ("transformer_engine_torch.multi_tensor_adam", False),
+        ("flash_attn._flash_attn_varlen_backward", False),
         ("aten.mm", False),
         ("inductor_fused_kernel", False),
     ],
