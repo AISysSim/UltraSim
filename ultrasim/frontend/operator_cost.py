@@ -321,6 +321,14 @@ region_direction_to_mechanism = {
     ("bias_dropout_add_fused_inference", False): "bias_dropout_add_fused_inference",
     ("weighted_swiglu", False): "weighted_swiglu",
     ("weighted_swiglu_back", True): "weighted_swiglu_back",
+    ("swiglu", False): "swiglu",
+    ("swiglu_back", True): "swiglu_back",
+    ("bias_swiglu", False): "bias_swiglu",
+    ("bias_swiglu_back", True): "bias_swiglu_back",
+    ("calculate_logits_max", False): "calculate_logits_max",
+    ("calculate_predicted_logits", False): "calculate_predicted_logits",
+    ("calculate_cross_entropy_loss", False): "calculate_cross_entropy_loss",
+    ("calculate_gradients", True): "calculate_gradients",
 }
 host_loops = ("main_gradient_cast", "model_parameter_copy")
 sync_name_to_variant = {
@@ -434,6 +442,18 @@ def _get_issue_row(operation, is_backward_node: bool) -> tuple[str, int, int]:
     ):
         return ELEMENTWISE_ISSUE_ROW, 1, 0
     return directory, 1, 0
+
+
+def get_launch_row(operation) -> str | None:
+    """The launch row (`launch, megatron, <row> call`) `calculate_issue_ns` charges `operation`
+    at: a compiled region's mechanism, else its issue row (`_get_issue_row`); None for a host sync
+    and for a region with no mechanism."""
+    if operation.host_sync:
+        return None
+    is_backward_node = operation.backward and not operation.recomputed
+    if operation.fused:
+        return region_direction_to_mechanism.get((operation.fused, is_backward_node))
+    return _get_issue_row(operation, is_backward_node)[0]
 
 
 def spanned_operations(operations) -> set[int]:
@@ -576,10 +596,11 @@ def _host_call_ns(charge: _HostCharge, operation) -> float | None:
 
 
 def _fused_region_ns(charge: _HostCharge, operation, is_backward_node: bool) -> float:
-    """A compiled-region call's charge, at its first operator; a region with no row of its own at
-    the highest issue row of one kernel (`highest_issue_ns`), erring slow."""
+    """A compiled-region call's charge, at its first operator; a region with no mechanism, or whose
+    row the profile lacks, at the highest issue row of one kernel (`highest_issue_ns`), erring
+    slow."""
     region = region_direction_to_mechanism.get((operation.fused, is_backward_node))
-    if region is None:
+    if region is None or not _has_row(charge.profile, ("launch", "megatron", f"{region} call")):
         charge.profile.unmeasured.add(
             f"host {operation.fused} ({'backward' if is_backward_node else 'forward'})"
         )

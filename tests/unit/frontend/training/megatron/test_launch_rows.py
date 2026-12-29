@@ -156,3 +156,27 @@ def test_elementwise_call_reads_elementwise_row(tmp_path):
 
     assert charged.host_ns == (100, 100, 300, 50)
     assert profile.unmeasured == set()
+
+
+def test_region_call_reads_own_row(tmp_path):
+    categories, cuda_terms = host_tables(
+        tmp_path,
+        [
+            ("launch", "megatron", "swiglu call", 400),
+            ("launch", "megatron", "aten.mm call", 50),
+            ("launch", "megatron", "autograd_pass_start call", 7),
+        ],
+    )
+    profile = HostProfile(categories, cuda_terms)
+    operations = [
+        Operation("mul.Tensor", arguments=((MATRIX, MATRIX), {}), fused="swiglu"),
+        # a region the profile holds no row of: the highest launch row of an aten op, 50
+        Operation(
+            "mul.Tensor", arguments=((MATRIX, MATRIX), {}), fused="swiglu_back", backward=True
+        ),
+    ]
+
+    charged = cost(operations, PricedOpCalls(), profile, "kernel_only")
+
+    assert charged.host_ns == (400, 57)
+    assert profile.unmeasured == {"host swiglu_back (backward)"}
