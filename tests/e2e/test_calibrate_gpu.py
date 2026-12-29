@@ -254,7 +254,7 @@ def test_calibrate_command_adds_missing_cuda_terms(tmp_path):
     assert main([*arguments, str(path)]) == 0
     both = cuda_terms.read_text(encoding="utf-8")
     assert both.startswith(first)
-    assert _read_terms(both[len(first) :]) == {"copy", "offloaded_step"}
+    assert _read_terms(both[len(first) :]) == {"copy", "offloaded_step", "numa_capacity"}
 
     # a third command finds every term it reads
     assert main([*arguments, str(path)]) == 0

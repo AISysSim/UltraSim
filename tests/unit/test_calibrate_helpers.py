@@ -337,17 +337,18 @@ def megatron_configs(monkeypatch):
 
 
 _OFFLOADED = {"optimizer_cpu_offload": True, "optimizer_offload_fraction": 1.0}
+_RECORDING = ("sync", "nccl_enqueue")
 
 
 @pytest.mark.parametrize(
     ("options", "server_count", "expected"),
     [
-        ({}, 1, ("sync", "nccl_enqueue")),
+        ({}, 1, _RECORDING),
         # megatron-core offloads a share of 0 until the fraction is given
-        ({"optimizer_cpu_offload": True}, 1, ("sync", "nccl_enqueue")),
-        (_OFFLOADED, 1, ("sync", "nccl_enqueue", "concurrent_copy", "offloaded_step")),
+        ({"optimizer_cpu_offload": True}, 1, _RECORDING),
+        (_OFFLOADED, 1, (*_RECORDING, "concurrent_copy", "offloaded_step", "numa_capacity")),
         # one rank a server copies alone
-        (_OFFLOADED, 2, ("sync", "nccl_enqueue", "copy", "offloaded_step")),
+        (_OFFLOADED, 2, (*_RECORDING, "copy", "offloaded_step", "numa_capacity")),
     ],
 )
 def test_cuda_terms_follow_optimizer_offload(
