@@ -40,6 +40,11 @@ and a spread and the preconditions of a performance gap bind it, and these rules
   first connections cost what its steady state does not, and a measurement that includes them
   measures the harness, not the system.
 
+- **The reference computes on the values a real run holds.** Its weights are initialised and its
+  inputs are real data, never the zeros of a model built without initialisation: a GPU at its
+  power limit runs a kernel on zeros faster than the same kernel on real values, so a reference
+  of zeros is too fast on that GPU and reads as a simulation that is too slow.
+
 - **Every leg has a timestamp.** A request's path through the system is recorded at each
   handoff — sent, admitted, first scheduled, done — on every side, so a gap is attributed to a
   leg. A reference that cannot be decomposed cannot name what is wrong.
