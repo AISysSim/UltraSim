@@ -94,7 +94,8 @@ class Terms:
     between its smallest and largest counts' median loops over their difference in count,
     `per_call_ns` the smallest count's median loop less that many units; a leaf whose target
     declares a fixed and a per-unit part (`targets.Target.fixed_and_per_unit`) at two or more
-    counts: the least-squares line through its calls, the slowest process's when several made them
+    counts: the least-squares line through its calls, its `per_call_ns` None where the calls
+    resolve no fixed part (`_least_squares`), the slowest process's when several made them
     (`_slowest_line`); a loop at one count, or another leaf at two or
     more counts: `per_unit_ns` the median of span ÷ count over its calls, and `per_call_ns` the
     median of its own calls of count 0 when it has any, else None; `counts` = distinct counts."""
@@ -247,17 +248,23 @@ def _waited(span: Span, inner: list[Span]) -> bool:
     return entry_idle is False and span.stream_idle_exit is True
 
 
-def _least_squares(calls: list[tuple[Span, int]]) -> tuple[float, float]:
-    """(fixed ns, ns a unit) of the line own ns = fixed + per unit × count through `calls`."""
+def _least_squares(calls: list[tuple[Span, int]]) -> tuple[float | None, float]:
+    """(fixed ns, ns a unit) of the least-squares line own ns = fixed + per unit × count through
+    `calls`. Where that line's fixed part is below 0, the calls do not resolve one (the per-unit
+    part hides it): the fixed part is None and the per-unit part the line's through the origin."""
     mean_count = statistics.fmean(span.count for span, _ in calls)
     mean_ns = statistics.fmean(own_ns for _, own_ns in calls)
     covariance = sum((span.count - mean_count) * (own_ns - mean_ns) for span, own_ns in calls)
     variance = sum((span.count - mean_count) ** 2 for span, _ in calls)
     per_unit_ns = covariance / variance
-    return mean_ns - per_unit_ns * mean_count, per_unit_ns
+    fixed_ns = mean_ns - per_unit_ns * mean_count
+    if fixed_ns >= 0:
+        return fixed_ns, per_unit_ns
+    products = sum(span.count * own_ns for span, own_ns in calls)
+    return None, products / sum(span.count**2 for span, _ in calls)
 
 
-def _slowest_line(calls: list[tuple[Span, int]]) -> tuple[float, float]:
+def _slowest_line(calls: list[tuple[Span, int]]) -> tuple[float | None, float]:
     """The least-squares line through `calls`, or, when several processes made them, the line of
     the process (at two or more counts) that predicts most at the calls' mean count: a
     tensor-parallel step waits for its slowest rank."""
@@ -272,7 +279,7 @@ def _slowest_line(calls: list[tuple[Span, int]]) -> tuple[float, float]:
     if len(by_pid) == 1 or not lines:
         return _least_squares(calls)
     mean_count = statistics.fmean(span.count for span, _ in calls)
-    return max(lines, key=lambda line: line[0] + line[1] * mean_count)
+    return max(lines, key=lambda line: (line[0] or 0.0) + line[1] * mean_count)
 
 
 def _terms(calls: list[tuple[Span, int]], empty_calls: list[int]) -> Terms:

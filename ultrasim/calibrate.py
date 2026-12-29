@@ -639,6 +639,13 @@ def host(experiment, out: Path) -> int:
         empty_ns = sorted(empty_span_ns(spans_dir))
     roles = (*engine_roles, (drivers.trainer_role, "train_host"))
     rows = [row[:5] for row in closure_units(calibration, targets.targets, roles, count_units)]
+    for (engine, mechanism, _role), terms in sorted(calibration.terms.items()):
+        if (engine, mechanism) in closure.fixed_and_per_unit_leaves and terms.per_call_ns is None:
+            print(
+                f"LEFT OUT {engine} {mechanism}_call: its calls resolve no fixed part, so a "
+                "simulation reads the default calibration's row",
+                flush=True,
+            )
     units = merged_units([("machine", machine), (section, rows)])
     spreads = [
         (engine, mechanism, role_resource(role, roles), spread)
