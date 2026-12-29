@@ -1,9 +1,11 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 UltraSim Team
 # SPDX-License-Identifier: Apache-2.0
 
-"""A Transformer Engine GEMM's flops whatever layout its operands are recorded in, a grouped GEMM
-priced at the MoE hot tokens, and the host row a GEMM's layout issues at."""
+"""A Transformer Engine GEMM's flops whatever layout its operands are recorded in, its bytes without
+its cuBLAS workspace, a grouped GEMM priced at the MoE hot tokens, and the host row a GEMM's layout
+issues at."""
 
+import dataclasses
 import math
 
 import pytest
@@ -12,7 +14,12 @@ import torch
 from tests.builders import host_tables
 from ultrasim.frontend.host_cost import HostProfile
 from ultrasim.frontend.operator_cost import cost
-from ultrasim.frontend.tracing import Operation, TensorMetadata, calculate_recorded_call_flops
+from ultrasim.frontend.tracing import (
+    ObjectMetadata,
+    Operation,
+    TensorMetadata,
+    calculate_recorded_call_flops,
+)
 
 
 class PricedOpCalls:
@@ -97,6 +104,37 @@ def test_uneven_grouped_gemm_prices_point():
 
     (priced,) = pricer.priced
     assert priced.tokens == 0
+
+
+def build_gemm_call(a, transa, b, transb) -> tuple:
+    """The positional arguments TE's `general_gemm` passes `generic_gemm`: bf16 output, no bias,
+    no GELU, and a cuBLAS workspace of 1 MiB."""
+    dtype = ObjectMetadata("DType", "kBFloat16")
+    workspace = TensorMetadata((1 << 20,), torch.uint8, stride=(1,))
+    return (
+        *(a, transa, b, transb, None, None, dtype, None, dtype, False, None, False),
+        *(workspace, 1 << 20, False, False),
+    )
+
+
+def test_gemm_bytes_omit_workspace():
+    # the forward (TN): weights [32, 16] and inputs [64, 16] read, the output [64, 32] written,
+    # 2 bytes an element; the trace recorded the workspace's 1 MiB too
+    weight, activation = build_bf16_tensor(32, 16), build_bf16_tensor(64, 16)
+    gemm = dataclasses.replace(
+        build_te_operation(
+            "transformer_engine_torch.generic_gemm",
+            build_gemm_call(weight, True, activation, False),
+        ),
+        bytes=2 * (32 * 16 + 64 * 16 + 64 * 32) + (1 << 20),
+    )
+    pricer = PricedOpCalls()
+
+    cost([gemm], pricer, None, "kernel_only")
+
+    (priced,) = pricer.priced
+    assert priced.moved_bytes == 2 * (32 * 16 + 64 * 16 + 64 * 32)
+    assert priced.flops == 2 * 64 * 32 * 16
 
 
 def test_te_gemm_issue_follows_layout(tmp_path):

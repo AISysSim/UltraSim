@@ -22,10 +22,22 @@ import math
 from typing import NamedTuple
 
 from ultrasim.frontend.compute_modeling.op_registry import Op, register_op
-from ultrasim.frontend.compute_modeling.pricing import AttentionEfficiency
+from ultrasim.frontend.compute_modeling.pricing import (
+    DTYPE_TO_ELEMENT_BYTES,
+    AttentionEfficiency,
+    get_key_tensor_bytes,
+)
 
 _TE = "transformer_engine_torch"
 _permutation = "transformer_engine.common.triton.permutation"
+
+# The bytes of an element of each TE `DType` a GEMM's key names as its output's
+_TE_DTYPE_TO_ELEMENT_BYTES = {"kFloat32": 4, "kBFloat16": 2, "kFloat16": 2}
+
+# `generic_gemm`'s cuBLAS workspace among its positional arguments, and the count of those TE's
+# `general_gemm` passes: its operands, its output, its flags and its workspace
+_GEMM_WORKSPACE_POSITION = 12
+_GEMM_POSITIONAL_COUNT = 16
 
 
 def _te_dtype(dtype, default):
@@ -61,12 +73,51 @@ def _is_floating_point(tensor) -> bool:
 
 def get_gemm_dims(a, transa, b, transb) -> tuple[int, int, int]:
     """(m, n, k) of TE's `D = op(B) · op(A)`: m the rows of op(B), n the columns of op(A)."""
-    a_rows = math.prod(a.shape[:-1])
-    b_rows = math.prod(b.shape[:-1])
-    n = a_rows if transa else a.shape[-1]
-    m = b.shape[-1] if transb else b_rows
-    k = b_rows if transb else b.shape[-1]
+    return _get_gemm_dims_at_shapes(a.shape, transa, b.shape, transb)
+
+
+def _get_gemm_dims_at_shapes(a_shape, transa, b_shape, transb) -> tuple[int, int, int]:
+    a_rows = math.prod(a_shape[:-1])
+    b_rows = math.prod(b_shape[:-1])
+    n = a_rows if transa else a_shape[-1]
+    m = b_shape[-1] if transb else b_rows
+    k = b_rows if transb else b_shape[-1]
     return m, n, k
+
+
+def _is_key_tensor(value) -> bool:
+    """Whether a key part is a tensor (`("tensor", dtype, shape, strides)`)."""
+    return isinstance(value, (list, tuple)) and len(value) == 4 and value[0] == "tensor"
+
+
+def _calculate_gemm_moved_bytes(positional, keywords: dict) -> int:
+    """The bytes a `generic_gemm` call of a key moves: every tensor it passes but its cuBLAS
+    workspace, which the kernel does not read, and its outputs as `_gemm_outputs` gives them."""
+    a, _, b, _, d, _, output_dtype, bias, _, gelu, gelu_in, grad = positional[:12]
+    passed = [
+        value
+        for position, value in enumerate(positional)
+        if position != _GEMM_WORKSPACE_POSITION and _is_key_tensor(value)
+    ]
+    extra = keywords.get("extra_output", positional[18] if len(positional) > 18 else None)
+    passed += [value for value in keywords.values() if _is_key_tensor(value)]
+    moved = sum(get_key_tensor_bytes(value) for value in passed)
+    output_element_bytes = DTYPE_TO_ELEMENT_BYTES[a[1]]
+    if output_dtype is not None:
+        output_element_bytes = _TE_DTYPE_TO_ELEMENT_BYTES[output_dtype[2]]
+    if d is not None:
+        output_element_bytes = DTYPE_TO_ELEMENT_BYTES[d[1]]
+        moved += get_key_tensor_bytes(d)
+    else:
+        m, n, _ = _get_gemm_dims_at_shapes(a[2], positional[1], b[2], positional[3])
+        moved += m * n * output_element_bytes
+    if grad and bias is not None:
+        moved += b[2][-1] * output_element_bytes
+    if gelu and gelu_in is not None:
+        moved += get_key_tensor_bytes(gelu_in)
+    if _is_key_tensor(extra):
+        moved += get_key_tensor_bytes(extra)
+    return moved
 
 
 def _gemm_outputs(
@@ -125,6 +176,19 @@ class TeGemm(Op):
         return 2 * m * n * k
 
     fake_outputs = staticmethod(_gemm_outputs)
+
+    @staticmethod
+    def calculate_counts_at_key(key) -> tuple[float, float] | None:
+        """Its flops at its operands' layouts, and its bytes without its cuBLAS workspace: the
+        workspace is 33.5 MB that the kernel does not read, more than a small GEMM's operands.
+        None for a key that holds less than the call TE makes."""
+        positional = key[1]
+        if len(positional) < _GEMM_POSITIONAL_COUNT:
+            return None
+        m, n, k = _get_gemm_dims_at_shapes(
+            positional[0][2], positional[1], positional[2][2], positional[3]
+        )
+        return 2 * m * n * k, _calculate_gemm_moved_bytes(positional, dict(key[2]))
 
     @staticmethod
     def get_host_issue(

@@ -197,8 +197,9 @@ def build_operation_op_calls(
 
 
 def _build_op_call(operation, hot_tokens: dict[int, dict[int, int]] | None) -> OpCall:
-    """One operation's op call: its op directory, key, flops and bytes, and what Inductor's rule
-    reads of a compiled region's member."""
+    """One operation's op call: its op directory, key, flops and bytes (the recorded ones, or its
+    op class's for an op that counts its call by its key, `Op.calculate_counts_at_key`), and what
+    Inductor's rule reads of a compiled region's member."""
     from ultrasim.frontend.training.megatron.routing import decoder_layer_index
 
     op = get_op_class(get_recorded_op_name(operation))
@@ -216,6 +217,9 @@ def _build_op_call(operation, hot_tokens: dict[int, dict[int, int]] | None) -> O
     key = get_op_call_key(operation)
     if hasattr(op, "build_attention_parts"):
         key += op.build_attention_parts(*operation.arguments[0], **operation.arguments[1])
+    counts = op.calculate_counts_at_key(key)
+    if counts is not None:
+        flops, moved_bytes = counts
     return OpCall(
         get_op_directory_name(get_recorded_op_name(operation)),
         key,
