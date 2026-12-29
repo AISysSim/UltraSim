@@ -681,6 +681,27 @@ def offloaded_step(
     return offloaded_step_readings(measured, local)
 
 
+def read_numa_free_bytes(meminfos: list[str]) -> list[int]:
+    """The `MemFree` bytes of each NUMA node's `meminfo` text (`Node 0 MemFree: 596663192 kB`)."""
+    free = []
+    for meminfo in meminfos:
+        fields = next(line.split() for line in meminfo.splitlines() if "MemFree:" in line)
+        free.append(int(fields[-2]) << 10)
+    return free
+
+
+def numa_capacity() -> dict[str, TermReading]:
+    """The bytes of rank pages one NUMA node holds before the next ranks' pages go to another
+    node: the least free memory of the host's NUMA nodes now (`/sys/devices/system/node`). A
+    node's page cache is not counted, as the kernel fills another node before it reclaims the
+    cache; a state that does not fit is priced at the remote arm, so a low reading errs slow."""
+    from pathlib import Path
+
+    nodes = Path("/sys/devices/system/node").glob("node[0-9]*")
+    free = read_numa_free_bytes([(node / "meminfo").read_text() for node in nodes])
+    return {"rank_pages": TermReading("byte", float(min(free)), 0.0)}
+
+
 def ipc_collect() -> dict[str, TermReading]:
     """`torch.cuda.ipc_collect()` with nothing exported, ns a call."""
     import torch

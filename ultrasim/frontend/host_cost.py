@@ -158,12 +158,13 @@ CUDA_TERMS = {
         ("all_reduce", "all_gather", "reduce_scatter", "broadcast", "all_to_all"),
     ),
     "nccl_comm_init": (benchmarks.nccl, ("rank",)),
+    "numa_capacity": (benchmarks.numa_capacity, ("rank_pages",)),
 }
 
-# The rows a run of the machine measured, not a microbenchmark of `calibrate --type gpu`: term to
-# its variants. `numa_capacity rank_pages` is the bytes of rank pages one NUMA node held before
-# the next ranks' pages spilled to the other node.
-RECORDED_TERMS = {"numa_capacity": ("rank_pages",)}
+# The terms whose rows are bytes, not ns a count: no timed term reads one as its fallback.
+# `numa_capacity rank_pages` is the bytes of rank pages one NUMA node holds before the next ranks'
+# pages spill to the other node.
+BYTE_TERMS = frozenset({"numa_capacity"})
 
 
 class HostProfile:
@@ -171,8 +172,9 @@ class HostProfile:
     key (category, framework, unit), the category one of `CATEGORIES` and the unit one of its units,
     `value` ns a count. The CUDA terms of its GPU model (`cuda_terms.csv` of the GPU model's
     directory of a calibration): one row a key (term, variant), the term one of `CUDA_TERMS`,
-    `value` ns a count (a rate: ns a byte), `source` measured or estimated (an NCCL term at world
-    size 1), a recorded term (`RECORDED_TERMS`) its run's name. `queued`: an interaction's unit in
+    `value` ns a count (a rate: ns a byte; a byte term's, `BYTE_TERMS`, its bytes), `source`
+    measured or estimated (an NCCL term at world size 1), or a run's name. `queued`: an
+    interaction's unit in
     seconds, overriding every term marked with its name (0 excludes it); `others`: each phase priced
     `other` (`other`), its framework and unit. A key a table lacks is estimated (`row_ns`,
     `cuda_ns`) and recorded in `unmeasured`; a table no calibration holds lacks every key."""
@@ -214,10 +216,9 @@ class HostProfile:
         if cuda_terms is not None:
             self.cuda_values = _rows(cuda_terms, self.cuda_columns, 2)
         for term, _ in self.cuda_values:
-            if term not in CUDA_TERMS and term not in RECORDED_TERMS:
+            if term not in CUDA_TERMS:
                 raise ValueError(
-                    f"{cuda_terms}: {term} has no entry in CUDA_TERMS ({sorted(CUDA_TERMS)}) or "
-                    f"RECORDED_TERMS ({sorted(RECORDED_TERMS)})"
+                    f"{cuda_terms}: {term} has no entry in CUDA_TERMS ({sorted(CUDA_TERMS)})"
                 )
         self.queued: dict[str, float] = {}
         self.others: dict[tuple[str, str], str] = {}
@@ -290,7 +291,7 @@ class HostProfile:
 
     def cuda_ns(self, term: str, variant: str) -> float:
         """The CUDA term's ns a count. A key the machine lacks reads the default calibration's row,
-        else the highest row of its term, else of the table's timed rows (not `RECORDED_TERMS`): an
+        else the highest row of its term, else of the table's timed rows (not `BYTE_TERMS`): an
         unmeasured term errs slow."""
         key = (term, variant)
         if key not in self.cuda_values:
@@ -303,14 +304,14 @@ class HostProfile:
         if key in default_host_profile:
             return default_host_profile[key]
         tables = [self.cuda_values, default_host_profile]
-        for alike in (lambda row: row[0] == term, lambda row: row[0] not in RECORDED_TERMS):
+        for alike in (lambda row: row[0] == term, lambda row: row[0] not in BYTE_TERMS):
             found = [value for table in tables for row, value in table.items() if alike(row)]
             if found:
                 return max(found)
         raise ValueError(f"{self.cuda_path}: an empty CUDA term table")
 
     def numa_rank_pages_bytes(self) -> float | None:
-        """The bytes of rank pages one NUMA node holds (`RECORDED_TERMS`): the machine's row, else
+        """The bytes of rank pages one NUMA node holds (`BYTE_TERMS`): the machine's row, else
         the default calibration's, else None, which no state fits (the node's capacity is unknown).
         A row the machine lacks is recorded in `unmeasured`."""
         key = ("numa_capacity", "rank_pages")

@@ -96,8 +96,11 @@ command again. The command prints one of these lines for each group of terms:
 | `LEFT OUT CUDA terms` | The file does not hold these terms, and a simulation of the experiment does not read them. |
 
 A simulation that reads a term that no calibration of the experiment holds uses the shipped measurement, and counts it in
-[`unmeasured_points`](output.md#how-much-was-measured). A simulation with `optimizer_cpu_offload` also reads
-`numa_capacity`, which the command does not measure.
+[`unmeasured_points`](output.md#how-much-was-measured).
+
+For a simulation with `optimizer_cpu_offload`, the command also measures `numa_capacity`. This is the free memory of
+the NUMA node that has the least free memory, at the time of the command. Run the command when the host is as idle as
+it is for the real training.
 
 `offloaded_step` runs an optimizer step on the CPU, with one process for each GPU that the command measures, up to 8.
 Each process holds 16 bytes for each of 17 × 2²⁸ parameters, which is 68 GiB of host memory. Keep 70 GiB free for each
