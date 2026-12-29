@@ -50,8 +50,16 @@ starts:
 All of these GPUs must be in the server that runs the command, also when the experiment has several servers. On a
 smaller server, give `--type gpu`. For `prefill` and `decode` instances, `cpu` also needs NVIDIA's `nixl` package.
 
-For Megatron, `cpu` measures only the optimizer step on the CPU, so it writes a measurement only for an experiment with
-`optimizer_cpu_offload`. It does not support `overlap_grad_reduce`.
+For Megatron, `cpu` measures two things. It does not support `overlap_grad_reduce`.
+
+- The time the CPU needs to start each GPU operation of a training step, and the time the framework spends between
+  them. It measures them for an experiment without pipeline parallelism and without activation recomputation, and it needs
+  `hardware.machine_profile`.
+- The optimizer step on the CPU, for an experiment with `optimizer_cpu_offload`.
+
+`cpu` prints a `LEFT OUT` line for each value that it could not measure. It leaves out the time between the GPU
+operations when the model waits for the GPU inside its forward or backward pass. Measure that time with a model that
+does not, on the same machine: a simulation of another model reads it too.
 
 `cpu` ends with `WROTE <file> rows <n>`, or with `WROTE no row` when the experiment runs nothing that it measures.
 
