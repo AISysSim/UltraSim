@@ -841,6 +841,39 @@ def get_key_part(key: list, name: str) -> dict:
     return {}
 
 
+# The bytes of an element of each dtype a key or a KV cache names, by its torch name: a cpu-only
+# reader imports no torch
+DTYPE_TO_ELEMENT_BYTES = {
+    "bool": 1,
+    "uint8": 1,
+    "int8": 1,
+    "float8_e4m3fn": 1,
+    "float8_e4m3fnuz": 1,
+    "float8_e5m2": 1,
+    "float8_e5m2fnuz": 1,
+    "float16": 2,
+    "bfloat16": 2,
+    "int16": 2,
+    "float32": 4,
+    "int32": 4,
+    "float64": 8,
+    "int64": 8,
+}
+
+
+def count_key_tensor_elements(value) -> int:
+    """The elements of a key's tensor (`("tensor", dtype, shape, strides)`)."""
+    elements = 1
+    for size in value[2]:
+        elements *= size
+    return elements
+
+
+def get_key_tensor_bytes(value) -> int:
+    """The bytes of a key's tensor (`("tensor", dtype, shape, strides)`) at its dtype."""
+    return count_key_tensor_elements(value) * DTYPE_TO_ELEMENT_BYTES[value[1]]
+
+
 class FallbackEfficiency:
     """The efficiency of a call no profiled point prices and whose op names no efficiency model of
     its own: learned from every op's profiled points in the mode over the call's intensity and
