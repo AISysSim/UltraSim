@@ -304,10 +304,11 @@ def mini_batch_chain(report: dict, engine, batch) -> tuple:
 
 def list_offloaded_optimizer_terms(server_ranks: int) -> tuple[str, ...]:
     """The CUDA terms (`host_cost.CUDA_TERMS`) the chain of an offloaded optimizer reads with
-    `server_ranks` ranks on one server (`mini_batch_chain`)."""
+    `server_ranks` ranks on one server (`mini_batch_chain`), and the NUMA capacity that chooses
+    the arm of its step (`does_step_locally`)."""
     copy, _ = copy_term("d2h_pinned", server_ranks)
     step, _ = offloaded_step_term("cpu_adam_step", server_ranks)
-    return copy, step
+    return copy, step, "numa_capacity"
 
 
 def list_cuda_terms(experiment, profile) -> tuple[str, ...]:
