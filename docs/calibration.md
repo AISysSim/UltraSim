@@ -33,7 +33,8 @@ ultrasim calibrate --type gpu --input my_experiment.yaml --out calibrations/my-m
 
 `--type gpu` matters most. To measure everything, run the command once for each type with the same `--out`.
 
-`--type cpu` on an experiment with `prefill` and `decode` instances also needs NVIDIA's `nixl` package.
+`--type cpu` on an experiment with `prefill` and `decode` instances also needs NVIDIA's NIXL. The `full` image holds it,
+built against the UCX of the image. The `nixl` wheel of PyPI does not work in the `full` image: it holds a second UCX.
 
 `--type gpu` ends with one of these lines:
 
