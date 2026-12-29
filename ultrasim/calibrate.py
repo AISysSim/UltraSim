@@ -20,9 +20,10 @@ the rank, the experiment is recorded at the GPU model of rank 0, as its simulati
 `--type cpu` measures the host rows: the machine benchmarks, then the experiment's serving or
 training engine, executed under the span hooks (`host_spans.drivers`), its closure as rows keyed
 (engine, mechanism, resource), checked and printed; the rows of a leaf with a host category are
-merged into the calibration's category table `host_costs.csv` (`host`). It needs a visible GPU for
-each GPU process its driver starts (`host_spans.drivers.check_driver_runs`), and reads no machine
-profile.
+merged into the calibration's category table `host_costs.csv` (`host`). A Megatron step's launch
+rows are measured on the same execution and merged with them (`build_launch_rows`), which reads the
+machine profile to trace the micro-batch. It needs a visible GPU for each GPU process its driver
+starts (`host_spans.drivers.check_driver_runs`).
 
 `calibrate` measures what the experiment's simulation reads that the calibration's profiling tables
 (`operators/<gpu>/`) lack. Its serving engine prices every op call a simulation of its launch can
@@ -623,7 +624,8 @@ def host(experiment, out: Path) -> int:
     hooks, its closure on the public targets as rows (`closure_units`) merged after the
     benchmarks' and checked and printed by `print_profile`; when every check passes, the rows of a
     target with a host category go into the category table `out/host_costs.csv`
-    (`category_rows`, `merge_profile_rows`). The execution's files go in a temporary
+    (`category_rows`, `merge_profile_rows`), with the launch rows of a Megatron step
+    (`build_launch_rows`). The execution's files go in a temporary
     directory of its own, so calibrations into one `out` at once each read their own spans. An
     unexited span is refused (`closure.UnexitedSpanError`)."""
     from .frontend.host_spans import closure, drivers, targets
@@ -637,6 +639,7 @@ def host(experiment, out: Path) -> int:
         spans_dir = driver(experiment, Path(work))
         calibration = closure.read(spans_dir)
         empty_ns = sorted(empty_span_ns(spans_dir))
+        measured_launch_rows = build_launch_rows(experiment, out, spans_dir)
     roles = (*engine_roles, (drivers.trainer_role, "train_host"))
     rows = [row[:5] for row in closure_units(calibration, targets.targets, roles, count_units)]
     for (engine, mechanism, _role), terms in sorted(calibration.terms.items()):
@@ -667,8 +670,46 @@ def host(experiment, out: Path) -> int:
     )
     if failed:
         return failed
-    merge_profile_rows(out / "host_costs.csv", category_rows(units, targets.targets))
+    merge_profile_rows(
+        out / "host_costs.csv", category_rows(units, targets.targets) + measured_launch_rows
+    )
     return 0
+
+
+def build_launch_rows(experiment, out: Path, spans_dir: Path) -> list[tuple]:
+    """The launch rows (category, framework, unit, value) of the real Megatron step whose
+    measurement the driver left in `spans_dir` (`launch_rows.MEASUREMENT_FILE`), none for another
+    engine or an experiment `launch_rows.get_refusal` names:
+    the measurement joined with the traced operations of the first micro-batch group of the
+    experiment's first training firing, read on the host profile of rank 0's GPU model with the
+    calibration `out` first (`launch_rows.build_rows`). Prints a line for each thing left out; an
+    experiment with no machine profile has no trace, and leaves the rows out."""
+    from .frontend.host_spans import launch_rows
+    from .frontend.training.megatron.engine import read_operations
+
+    path = spans_dir / launch_rows.MEASUREMENT_FILE
+    if experiment.training is None or experiment.training.engine != "megatron":
+        return []
+    refusal = launch_rows.get_refusal(experiment.training.options)
+    if refusal is not None:
+        print(f"LEFT OUT the launch rows: {refusal}", flush=True)
+        return []
+    if experiment.hardware.machine_profile is None:
+        print("LEFT OUT the launch rows: hardware.machine_profile is unset", flush=True)
+        return []
+    profile = read_machine_profile(experiment, (out,))
+    gpu_model = profile.list_rank_gpu_models(experiment.rank_gpus)[0]
+    with tempfile.TemporaryDirectory() as work:
+        engine, firing = training_firings(experiment, profile, Path(work))[0]
+        micro_batch_rows, _ = firing.batch.groups()[0]
+        traced = engine.trace(micro_batch_rows)
+    _, operations, _ = read_operations(traced, engine, firing.loads)[0]
+    rows, lines = launch_rows.build_rows(
+        json.loads(path.read_text(encoding="utf-8")), operations, profile.host_profile(gpu_model)
+    )
+    for line in lines:
+        print(line, flush=True)
+    return rows
 
 
 def category_rows(units: list[tuple], targets: tuple) -> list[tuple]:

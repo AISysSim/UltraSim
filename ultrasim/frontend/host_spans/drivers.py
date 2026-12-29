@@ -104,9 +104,12 @@ def serving(experiment, out: Path) -> Path:
 
 
 def training(experiment, out: Path) -> Path:
-    """Run one warm-up step the closure leaves out (each process marks its end, `mark_measured`),
-    then `measured_steps` Megatron steps, of the Experiment's parallelism and optimizer placement
-    under the span hooks, one process a GPU; return the span directory."""
+    """Run one warm-up step, then the steps rank 0 measures its launch rows on
+    (`launch_rows.measure`, written to `launch_rows.MEASUREMENT_FILE` of the span directory; none
+    for an experiment `launch_rows.get_refusal` names), all of which the
+    closure leaves out (each process marks their end, `mark_measured`), then `measured_steps`
+    Megatron steps, of the Experiment's parallelism and optimizer placement under the span hooks,
+    one process a GPU; return the span directory."""
     (out / "experiment.yaml").write_text(experiment.to_yaml(), encoding="utf-8")
     ranks = str(count_gpu_processes(experiment))
     command = [
@@ -291,6 +294,56 @@ def _decode(engine, requests, params, handed, events) -> None:
     done.set()
 
 
+def _pack_micro_batch(row_tokens: int, row_count: int):
+    """The inputs of the micro-batch the trace records (`megatron.step`), `row_count` rows of
+    `row_tokens` packed into one sequence: its position ids and its `PackedSeqParams`."""
+    import itertools
+
+    import torch
+    from megatron.core.packed_seq_params import PackedSeqParams
+
+    lengths = [row_tokens] * row_count
+    offsets = torch.tensor([0, *itertools.accumulate(lengths)], dtype=torch.int32, device="cuda")
+    packed = PackedSeqParams(
+        qkv_format="thd",
+        cu_seqlens_q=offsets,
+        cu_seqlens_kv=offsets,
+        cu_seqlens_q_padded=offsets,
+        cu_seqlens_kv_padded=offsets,
+        max_seqlen_q=row_tokens,
+        max_seqlen_kv=row_tokens,
+    )
+    positions = torch.cat([torch.arange(length, device="cuda") for length in lengths])[None]
+    return positions, packed
+
+
+def _measure_launch_rows(run_step) -> None:
+    """The steps of the launch rows (`launch_rows`), before the measured mark, so the closure leaves
+    them out as it does the warm-up: rank 0 measures and writes `launch_rows.MEASUREMENT_FILE`
+    beside its spans, and every other rank runs the same steps, which its collectives need."""
+    import torch
+
+    from ultrasim.frontend.host_spans import launch_rows
+
+    if torch.distributed.get_rank() != 0:
+        launch_rows.run_unmeasured(run_step)
+        return
+    measurement = launch_rows.measure(run_step)
+    path = Path(os.environ["HOST_SPANS_DIR"], launch_rows.MEASUREMENT_FILE)
+    path.write_text(json.dumps(measurement), encoding="utf-8")
+
+
+def _run_steps(run_step, should_measure_launch_rows: bool) -> None:
+    """One warm-up step, the steps of the launch rows when `should_measure_launch_rows`, the
+    measured mark, then `measured_steps` steps."""
+    run_step()
+    if should_measure_launch_rows:
+        _measure_launch_rows(run_step)
+    mark_measured()
+    for _ in range(measured_steps):
+        run_step()
+
+
 def _train(experiment) -> None:
     import torch
     from megatron.core import parallel_state
@@ -303,6 +356,7 @@ def _train(experiment) -> None:
     from megatron.core.pipeline_parallel import get_forward_backward_func
     from megatron.core.tensor_parallel import model_parallel_cuda_manual_seed
 
+    from ultrasim.frontend.host_spans import launch_rows
     from ultrasim.frontend.serving.experiment import model_config
     from ultrasim.frontend.training.megatron.engine import build_megatron_parallelism
     from ultrasim.frontend.training.megatron.model import megatron_overrides, megatron_provider
@@ -365,21 +419,20 @@ def _train(experiment) -> None:
         sequences * parallel_state.get_data_parallel_world_size()
     )
 
+    positions, packed = _pack_micro_batch(tokens, sequences)
+
     def batches():
         while True:
-            ids = torch.randint(0, vocab, (sequences, tokens), device="cuda")
-            positions = torch.arange(tokens, device="cuda").expand(sequences, tokens)
-            yield ids, positions
+            yield torch.randint(0, vocab, (1, tokens * sequences), device="cuda")
 
     def forward_step(data, chunk):
-        ids, positions = next(data)
-        output = chunk(ids, positions, None, labels=ids)
+        ids = next(data)
+        output = chunk(ids, positions, None, labels=ids, packed_seq_params=packed)
         return output, lambda losses: (losses.float().mean(), {})
 
     data = batches()
-    for step in range(1 + measured_steps):
-        if step == 1:
-            mark_measured()
+
+    def run_step() -> None:
         model.zero_grad_buffer()
         optimizer.zero_grad()
         get_forward_backward_func()(
@@ -387,11 +440,13 @@ def _train(experiment) -> None:
             data_iterator=data,
             model=[model],
             num_microbatches=micro_batches,
-            seq_length=tokens,
-            micro_batch_size=sequences,
+            seq_length=tokens * sequences,
+            micro_batch_size=1,
         )
         optimizer.step()
         _spans_line()
+
+    _run_steps(run_step, launch_rows.get_refusal(options) is None)
     torch.distributed.destroy_process_group()
 
 
