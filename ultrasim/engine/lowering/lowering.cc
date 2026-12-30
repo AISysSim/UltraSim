@@ -359,7 +359,7 @@ const std::vector<int64_t>* section_values(const Lowering& lowering,
     case 23:
       return &lowering.tf_fill;
     case 24:
-      return &lowering.fabric_store.node_marks;
+      return &lowering.fabric_store.does_node_mark_congestion;
     default:
       return nullptr;
   }

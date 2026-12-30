@@ -67,7 +67,8 @@ CUSTOM_SWITCH = NetDeviceKind(4, "custom_switch", "", marks_congestion=False)
 NET_DEVICE_KINDS = (HOST_NIC, FABRIC_SWITCH, NV_SWITCH, CUSTOM_NIC, CUSTOM_SWITCH)
 # A PCIe switch forwards as a fabric switch does and holds a sender back hop by hop (PFC here, the
 # credits of PCIe flow control there). PCIe has no ECN, so it marks none and no sender lowers its
-# rate for it. It is the fabric switch's device, so it is no kind of its own.
+# rate for it. It is the fabric switch's device, so it is no kind of its own. The reference has
+# no PCIe switch, so this decision ports no reference class.
 PCIE_SWITCH = NetDeviceKind(FABRIC_SWITCH.kind, "pcie_switch", "", marks_congestion=False)
 
 _NODE_TYPE_TO_KIND = {

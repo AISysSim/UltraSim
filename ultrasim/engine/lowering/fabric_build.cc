@@ -398,7 +398,8 @@ bool build_fabric(Lowering& out, const Topology& declared,
   }
 
   fabric.node_kinds.assign(static_cast<size_t>(fabric.node_count), 0);
-  fabric.node_marks.assign(static_cast<size_t>(fabric.node_count), 0);
+  fabric.does_node_mark_congestion.assign(
+      static_cast<size_t>(fabric.node_count), 0);
   std::vector<int64_t> index_of_slot(static_cast<size_t>(topology.node_count),
                                      -1);
   for (const auto& entry : index_of_id) {
@@ -410,7 +411,7 @@ bool build_fabric(Lowering& out, const Topology& declared,
     index_of_slot[static_cast<size_t>(found->second)] = entry.second;
     fabric.node_kinds[static_cast<size_t>(entry.second)] =
         topology.node_kind[found->second];
-    fabric.node_marks[static_cast<size_t>(entry.second)] =
+    fabric.does_node_mark_congestion[static_cast<size_t>(entry.second)] =
         topology.node_mark[found->second];
   }
 
@@ -557,7 +558,7 @@ Fabric fabric_view(const Lowering& out) {
   fabric.link_gap = store.link_gap.data();
   fabric.link_scale_up = store.link_scale_up.data();
   fabric.link_count = static_cast<int64_t>(store.link_source.size());
-  fabric.node_marks = store.node_marks.data();
+  fabric.does_node_mark_congestion = store.does_node_mark_congestion.data();
   fabric.node_kinds = store.node_kinds.data();
   fabric.node_count = store.node_count;
   fabric.nexthop_offsets = store.nexthop_offsets.data();

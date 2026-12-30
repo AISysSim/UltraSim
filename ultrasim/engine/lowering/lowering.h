@@ -79,7 +79,7 @@ struct FabricStore {
   std::vector<int64_t> link_source, link_destination, link_bandwidth;
   std::vector<int64_t> link_wire_delay_ns, link_gap, link_scale_up,
       link_physical;
-  std::vector<int64_t> node_kinds, node_marks;
+  std::vector<int64_t> node_kinds, does_node_mark_congestion;
   std::vector<int64_t> nexthop_offsets, nexthop_links;
   // Per link the headroom and the threshold shift, then per node the shared
   // budget, or empty where the scenario leaves `QbbEnabled` clear.
@@ -191,7 +191,7 @@ struct Fabric {
   const int64_t* link_gap = nullptr;
   const int64_t* link_scale_up = nullptr;
   int64_t link_count = 0;
-  const int64_t* node_marks = nullptr;
+  const int64_t* does_node_mark_congestion = nullptr;
   const int64_t* node_kinds = nullptr;
   int64_t node_count = 0;
   const int64_t* nexthop_offsets = nullptr;

@@ -710,7 +710,7 @@ struct Program {
       flow_connection, flow_sent, flow_queued_on_connection, flow_fill;
   Column route_offsets, route_links;
   Column link_source, link_destination, link_bandwidth, link_wire, link_gap;
-  Column node_kinds, node_marks;
+  Column node_kinds, does_node_mark_congestion;
   int64_t mtu = 0, header = 0, ack_wire = 0;
   bool ack_high_priority = true;
   bool has_congestion = false;
@@ -753,7 +753,7 @@ Program read_program(int64_t handle, const int64_t* options) {
   p.route_offsets = lowered_column(handle, 10);
   p.route_links = lowered_column(handle, 11);
   p.node_kinds = lowered_column(handle, 16);
-  p.node_marks = lowered_column(handle, 24);
+  p.does_node_mark_congestion = lowered_column(handle, 24);
   p.waiter_offsets = lowered_column(handle, 20);
   p.waiter_indices = lowered_column(handle, 21);
   const Column scalars = lowered_column(handle, 14);
@@ -1574,7 +1574,7 @@ Built build_workload(const Program& p) {
     // A fabric switch marks ECN unless its node type declares that it marks
     // no congestion (a PCIe switch).
     row.marks_ecn = p.node_kinds[row.source_node] == fabric_switch_kind &&
-                            p.node_marks[row.source_node] != 0 &&
+                            p.does_node_mark_congestion[row.source_node] != 0 &&
                             p.congestion.count("ecn_kmin_bytes")
                         ? 1
                         : 0;
