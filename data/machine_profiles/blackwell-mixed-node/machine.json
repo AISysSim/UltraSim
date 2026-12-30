@@ -80,7 +80,7 @@
         },
         {
           "id": 6,
-          "type": "leaf_switch",
+          "type": "pcie_switch",
           "server": 0,
           "local_index": 0
         }

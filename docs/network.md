@@ -41,7 +41,7 @@ hardware:
 | Field | Type | Description |
 | --- | --- | --- |
 | `nodes[].id` | integer | The node's id. |
-| `nodes[].type` | string | `gpu`, `nvswitch`, `leaf_switch` or `spine_switch`. |
+| `nodes[].type` | string | `gpu`, `nvswitch`, `leaf_switch`, `spine_switch` or `pcie_switch`. |
 | `nodes[].server` | integer | For a `gpu` node, its server. |
 | `nodes[].local_index` | integer | For a `gpu` node, the index of the GPU in `nvidia-smi` on its server. Only [`ultrasim calibrate`](calibration.md#choose-the-gpus) reads it. |
 | `nodes[].gpu_type` | string | For a `gpu` node, its [GPU model](experiment-yaml.md#gpu-models), a name in `machine.accelerators`. Required when `machine.accelerators` has more than one. |
@@ -50,6 +50,10 @@ hardware:
 | `links[].kind` | string | `gpu-nvswitch` for a scale-up link. Another value is a label only. |
 | `links[].bandwidth` | string | The link's rate, in `Kbps`, `Mbps`, `Gbps` or `Tbps`. |
 | `links[].latency` | string | The link's delay, in `ns`, `us`, `ms` or `s`. |
+
+A `pcie_switch` forwards as a `leaf_switch` does, but it marks no packet for congestion (ECN). PCIe has no ECN, so
+no sender lowers its rate for such a switch. PFC holds the sender back when the switch's buffer fills. Use it for a
+PCIe switch between the GPUs of one server.
 
 The `gpu` nodes are the ranks, in the order of the list. A switch with several next hops chooses one for each flow
 with an ECMP hash.

@@ -65,11 +65,16 @@ NV_SWITCH = NetDeviceKind(2, "nv_switch", "NVSwitchNode", marks_congestion=False
 CUSTOM_NIC = NetDeviceKind(3, "custom_nic", "", marks_congestion=False)
 CUSTOM_SWITCH = NetDeviceKind(4, "custom_switch", "", marks_congestion=False)
 NET_DEVICE_KINDS = (HOST_NIC, FABRIC_SWITCH, NV_SWITCH, CUSTOM_NIC, CUSTOM_SWITCH)
+# A PCIe switch forwards as a fabric switch does and holds a sender back hop by hop (PFC here, the
+# credits of PCIe flow control there). PCIe has no ECN, so it marks none and no sender lowers its
+# rate for it. It is the fabric switch's device, so it is no kind of its own.
+PCIE_SWITCH = NetDeviceKind(FABRIC_SWITCH.kind, "pcie_switch", "", marks_congestion=False)
 
 _NODE_TYPE_TO_KIND = {
     "gpu": HOST_NIC,
     "leaf_switch": FABRIC_SWITCH,
     "spine_switch": FABRIC_SWITCH,
+    "pcie_switch": PCIE_SWITCH,
     "nvswitch": NV_SWITCH,
 }
 

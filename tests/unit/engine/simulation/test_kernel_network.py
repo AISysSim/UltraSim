@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """The kernel's network on small workloads: PFC pauses, a packet's round trip, declared latency
-rows, a cross-server NIC route and a declared all-reduce row. A launch that seals a failure or
-leaves an operation or a flow unsettled raises, so every passing launch had `failure == 0`."""
+rows, a cross-server NIC route, a declared all-reduce row and a PCIe switch's ECN marks. A launch
+that seals a failure or leaves an operation or a flow unsettled raises, so every passing launch had
+`failure == 0`."""
 
 import pytest
 
@@ -57,3 +58,21 @@ def test_kernel_all_reduce_takes_row(tmp_path):
     program = builders.serve_grid_all_reduce(tmp_path, 2, 1 << 20, 30_000.0)
 
     assert kernel_result(program).program_finish_ns == pytest.approx(30_000, rel=0.02)
+
+
+def test_kernel_pcie_switch_marks_nothing():
+    marked = {}
+    for switch_type in ("leaf_switch", "pcie_switch"):
+        machine = builders.clos_machine()
+        for node in machine["topology"]["nodes"]:
+            if node["type"] != "gpu":
+                node["type"] = switch_type
+        program = SimProgram.compile(
+            builders.collective(CollectiveKind.ALL_GATHER, 4, 1 << 24, group=(0, 2)),
+            builders.machine_config(machine),
+        )
+        marked[switch_type] = kernel_result(program, mode="normal").counters["ce_marked"]
+
+    # The 200 Gb/s access links fill the 100 Gb/s corridor's queue on either switch type.
+    assert marked["leaf_switch"] > 0
+    assert marked["pcie_switch"] == 0

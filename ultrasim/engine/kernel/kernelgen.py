@@ -23,6 +23,7 @@ _builtin_files = {
     "gpu": "dcqcn_nic",
     "leaf_switch": "pfc_ecn_switch",
     "spine_switch": "pfc_ecn_switch",
+    "pcie_switch": "pfc_ecn_switch",
     "nvswitch": "pfc_ecn_switch",
 }
 
