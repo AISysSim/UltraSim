@@ -25,7 +25,7 @@ hardware:
       - {id: 3, type: gpu, server: 1}
       - {id: 4, type: nvswitch}
       - {id: 5, type: nvswitch}
-      - {id: 6, type: leaf_switch}
+      - {id: 6, type: roce_switch}
       switch_ids: [4, 5, 6]
       links:
       - {src: 0, dst: 4, kind: gpu-nvswitch, bandwidth: 3600Gbps, latency: 0.0002ms}
@@ -41,7 +41,7 @@ hardware:
 | Field | Type | Description |
 | --- | --- | --- |
 | `nodes[].id` | integer | The node's id. |
-| `nodes[].type` | string | `gpu`, `nvswitch`, `leaf_switch` or `spine_switch`. |
+| `nodes[].type` | string | `gpu`, `nvswitch` or `roce_switch`. |
 | `nodes[].server` | integer | For a `gpu` node, its server. |
 | `switch_ids` | list of integers | The ids of all switch nodes. |
 | `links[].src`, `links[].dst` | integer | The ids of the two nodes that the link connects. |

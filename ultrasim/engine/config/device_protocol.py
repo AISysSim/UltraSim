@@ -82,9 +82,6 @@ class NodeType:
 # and so does `NVSwitchNode`: `SwitchNotifyDequeue` (`nvswitch-node.cc:171-183`) does the MMU
 # admission bookkeeping and nothing else -- no `ShouldSendCN`, no INT hop, no PFC --
 # so the scale-up tier is lossless by assumption.
-_ROCE_SWITCH = NodeType(
-    SWITCH, does_mark_ecn=True, does_send_pfc=True, can_be_spine=True, reference_class="SwitchNode"
-)
 _NAME_TO_NODE_TYPE = {
     "gpu": NodeType(
         HOST_NIC,
@@ -93,8 +90,13 @@ _NAME_TO_NODE_TYPE = {
         can_be_spine=False,
         reference_class="QbbNetDevice",
     ),
-    "leaf_switch": _ROCE_SWITCH,
-    "spine_switch": _ROCE_SWITCH,
+    "roce_switch": NodeType(
+        SWITCH,
+        does_mark_ecn=True,
+        does_send_pfc=True,
+        can_be_spine=True,
+        reference_class="SwitchNode",
+    ),
     "nvswitch": NodeType(
         SWITCH,
         does_mark_ecn=False,

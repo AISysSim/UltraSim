@@ -295,45 +295,45 @@ hardware:
         server: 15
         type: gpu
       - id: 16
-        type: leaf_switch
+        type: roce_switch
       - id: 17
-        type: leaf_switch
+        type: roce_switch
       - id: 18
-        type: leaf_switch
+        type: roce_switch
       - id: 19
-        type: leaf_switch
+        type: roce_switch
       - id: 20
-        type: leaf_switch
+        type: roce_switch
       - id: 21
-        type: leaf_switch
+        type: roce_switch
       - id: 22
-        type: leaf_switch
+        type: roce_switch
       - id: 23
-        type: leaf_switch
+        type: roce_switch
       - id: 24
-        type: spine_switch
+        type: roce_switch
       - id: 25
-        type: spine_switch
+        type: roce_switch
       - id: 26
-        type: spine_switch
+        type: roce_switch
       - id: 27
-        type: spine_switch
+        type: roce_switch
       - id: 28
-        type: spine_switch
+        type: roce_switch
       - id: 29
-        type: spine_switch
+        type: roce_switch
       - id: 30
-        type: spine_switch
+        type: roce_switch
       - id: 31
-        type: spine_switch
+        type: roce_switch
       - id: 32
-        type: spine_switch
+        type: roce_switch
       - id: 33
-        type: spine_switch
+        type: roce_switch
       - id: 34
-        type: spine_switch
+        type: roce_switch
       - id: 35
-        type: spine_switch
+        type: roce_switch
       switch_ids:
       - 16
       - 17

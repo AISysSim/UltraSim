@@ -107,14 +107,12 @@ def _topology_header(line: str) -> tuple[int, int, int, int, int]:
 
 
 def _topology_links(lines, link_count, gpu_count, nvswitch_count, gpus_per_server):
-    """The links after the two header lines, the leaves the GPUs reach and each NVSwitch's
-    server."""
+    """The links after the two header lines and each NVSwitch's server."""
     if len(lines) - 2 != link_count:
         raise ValueError(
             f"the header declares {link_count} links and the file carries {len(lines) - 2}"
         )
     links = []
-    leaves = set()
     nvswitch_server = {}
     for line in lines[2:]:
         fields = line.split()
@@ -129,9 +127,8 @@ def _topology_links(lines, link_count, gpu_count, nvswitch_count, gpus_per_serve
             nvswitch_server[destination] = source // gpus_per_server
         else:
             kind = "gpu-leaf"
-            leaves.add(destination)
         links.append(PhysicalLink(source, destination, kind, fields[2], fields[3]))
-    return links, leaves, nvswitch_server
+    return links, nvswitch_server
 
 
 def simai_topology(path: Path | str) -> PhysicalTopologySpec:
@@ -140,8 +137,8 @@ def simai_topology(path: Path | str) -> PhysicalTopologySpec:
     The header is node, per-server GPU, NVSwitch, switch and link counts and the GPU type;
     the second line lists the switch ids; every line after it is one link as
     `src dst bandwidth latency error_rate`. Ids run GPUs, then NVSwitches, then the fabric
-    switches, and a GPU's server is its id over the per-server count. A switch a GPU reaches
-    is a leaf and every other one a spine. The error rate is dropped: UltraSim models no loss.
+    switches, and a GPU's server is its id over the per-server count. Every fabric switch is a
+    `roce_switch`. The error rate is dropped: UltraSim models no loss.
     """
     text = Path(path).read_text(encoding="utf-8")
     lines = [line.rstrip("\r") for line in text.split("\n")]
@@ -154,7 +151,7 @@ def simai_topology(path: Path | str) -> PhysicalTopologySpec:
     )
     gpu_count = node_count - nvswitch_count - switch_count
     switch_ids = tuple(int(field) for field in lines[1].split())
-    links, leaves, nvswitch_server = _topology_links(
+    links, nvswitch_server = _topology_links(
         lines, link_count, gpu_count, nvswitch_count, gpus_per_server
     )
     nodes = [PhysicalNode(gpu, "gpu", gpu // gpus_per_server) for gpu in range(gpu_count)]
@@ -163,8 +160,7 @@ def simai_topology(path: Path | str) -> PhysicalTopologySpec:
             raise ValueError(f"the topology declares no scale-up link for NVSwitch {nvswitch}")
         nodes.append(PhysicalNode(nvswitch, "nvswitch", nvswitch_server[nvswitch]))
     for switch in range(gpu_count + nvswitch_count, node_count):
-        node_type = "leaf_switch" if switch in leaves else "spine_switch"
-        nodes.append(PhysicalNode(switch, node_type))
+        nodes.append(PhysicalNode(switch, "roce_switch"))
     return ExplicitTopologyBuilder(nodes, switch_ids, links).build()
 
 

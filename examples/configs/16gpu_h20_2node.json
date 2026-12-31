@@ -8,9 +8,8 @@
       "num_gpus": 16,
       "num_gpus_per_node": 8,
       "num_nv_switch_per_node": 1,
-      "num_leaf_switch": 1,
+      "num_roce_switch": 2,
       "nics_per_leaf": 16,
-      "num_spine_switch": 1,
       "leaf_per_spine": 1,
       "leaf_spine_connectivity": "full-single-plane",
       "num_dimensions": 1,
@@ -157,12 +156,12 @@
         },
         {
           "id": 18,
-          "type": "leaf_switch",
+          "type": "roce_switch",
           "local_index": 0
         },
         {
           "id": 19,
-          "type": "spine_switch",
+          "type": "roce_switch",
           "local_index": 0
         }
       ],

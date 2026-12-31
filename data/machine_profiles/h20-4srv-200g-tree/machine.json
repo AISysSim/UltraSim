@@ -11,7 +11,7 @@
       "num_gpus": 32,
       "num_gpus_per_node": 8,
       "num_nv_switch_per_node": 1,
-      "num_leaf_switch": 1,
+      "num_roce_switch": 1,
       "num_dimensions": 1,
       "astra_ns3": {
         "node_count": 37,
@@ -305,7 +305,7 @@
         },
         {
           "id": 36,
-          "type": "leaf_switch",
+          "type": "roce_switch",
           "local_index": 0
         }
       ],

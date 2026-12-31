@@ -104,7 +104,7 @@ def test_torchtitan_rejects_options_torchtitan_refuses(
 def test_calibrate_gpu_profiles_torchtitan_op_calls(tmp_path):
     major, minor = read_host_compute_capability()
     machine = machine_profile_dir(
-        tmp_path / "machine", gpu_count=2, leaf_switch=True, compute_capability=f"{major}.{minor}"
+        tmp_path / "machine", gpu_count=2, roce_switch=True, compute_capability=f"{major}.{minor}"
     )
     options = {"parallelism.data_parallel_shard_degree": 2}
     experiment = _build_experiment(tmp_path, options, 2, 4, machine=machine, calibrations=())

@@ -21,8 +21,7 @@ from ultrasim.engine.config.device_protocol import custom_descriptors, module_de
 # The module file each built-in node type runs.
 _builtin_files = {
     "gpu": "dcqcn_nic",
-    "leaf_switch": "pfc_ecn_switch",
-    "spine_switch": "pfc_ecn_switch",
+    "roce_switch": "pfc_ecn_switch",
     "nvswitch": "pfc_ecn_switch",
 }
 

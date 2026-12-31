@@ -23,7 +23,7 @@ def test_topology_builders_declare_ids():
             nodes=(
                 PhysicalNode(20, "gpu", 7),
                 PhysicalNode(10, "gpu", 8),
-                PhysicalNode(30, "leaf_switch"),
+                PhysicalNode(30, "roce_switch"),
             ),
             switch_ids=(30,),
             links=(
