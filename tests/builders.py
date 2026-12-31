@@ -254,22 +254,23 @@ def mesh_machine(
 
 def clos_machine(
     *,
+    leaf_count: int = 2,
     gpus_per_leaf: int = 2,
+    switch_type: str = "roce_switch",
     access_bandwidth: str = "200Gbps",
     corridor_bandwidth: str = "100Gbps",
     access_latency: str = "1us",
     corridor_latency: str = "1us",
     compute_capability: str = "9.0",
 ) -> dict:
-    """A machine section of two leaves of `gpus_per_leaf` GPUs and one spine: each leaf's GPUs one
-    server, GPUs numbered first, then the leaves, then the spine; its `accelerator` holds
-    `compute_capability`."""
-    gpu_count = 2 * gpus_per_leaf
-    leaves = (gpu_count, gpu_count + 1)
-    spine = gpu_count + 2
+    """A machine section of `leaf_count` leaves of `gpus_per_leaf` GPUs and one spine, every switch
+    a `switch_type`: each leaf's GPUs one server, GPUs numbered first, then the leaves, then the
+    spine; its `accelerator` holds `compute_capability`."""
+    gpu_count = leaf_count * gpus_per_leaf
+    leaves = tuple(range(gpu_count, gpu_count + leaf_count))
+    spine = gpu_count + leaf_count
     nodes = [{"id": gpu, "type": "gpu", "server": gpu // gpus_per_leaf} for gpu in range(gpu_count)]
-    nodes += [{"id": leaf, "type": "roce_switch"} for leaf in leaves]
-    nodes += [{"id": spine, "type": "roce_switch"}]
+    nodes += [{"id": switch, "type": switch_type} for switch in (*leaves, spine)]
     links = [
         _link(gpu, leaves[gpu // gpus_per_leaf], "gpu-leaf", access_bandwidth, access_latency)
         for gpu in range(gpu_count)
@@ -711,20 +712,32 @@ def ack_burst_program(*, incast_bytes: int = 1_000_000):
     return SimProgram.compile(builder.build(), config)
 
 
-def switch_pause_scenario(*, bandwidth: str = "200Gbps", flow_bytes: int = 32_000):
-    """Two all-gathers on the two-leaf Clos at `bandwidth` a wire (200 ns access, 400 ns corridor),
-    ranks 0 and 2 and ranks 1 and 3, `flow_bytes` a flow: both senders of a leaf fill its one
-    uplink, so each switch ingress fills faster than it drains, pauses its sender and resumes it.
-    The switch buffer leaves a leaf a 65,536-byte budget beyond its ports' headroom and reserves;
-    ACKs share the data queue. Compiled."""
+def switch_pause_scenario(
+    *,
+    bandwidth: str = "200Gbps",
+    corridor_bandwidth: str | None = None,
+    flow_bytes: int = 32_000,
+    leaf_count: int = 2,
+    switch_type: str = "roce_switch",
+    **network,
+):
+    """Two all-gathers on the Clos of `leaf_count` leaves of two GPUs, every switch a `switch_type`,
+    at `bandwidth` a wire (200 ns access, 400 ns corridor), the corridor at `corridor_bandwidth`
+    when given: one over each leaf's first rank and one over each leaf's second, `flow_bytes` a
+    flow. Both senders of a leaf fill its one uplink, so each switch ingress fills faster than it
+    drains, pauses its sender and resumes it. The switch buffer leaves a leaf a budget of 65,536
+    bytes or more beyond its ports' headroom and reserves; ACKs share the data queue; `network`
+    adds `SimConfig` fields. Compiled."""
     from ultrasim.engine.lowering.program import SimProgram
 
     gbps = int(bandwidth.removesuffix("Gbps"))
     # Three bandwidth-delay products of headroom over a leaf's two 200 ns ports and its 400 ns one.
     headroom_bytes = 3 * gbps * (2 * 200 + 400) // 8
     machine = clos_machine(
+        leaf_count=leaf_count,
+        switch_type=switch_type,
         access_bandwidth=bandwidth,
-        corridor_bandwidth=bandwidth,
+        corridor_bandwidth=corridor_bandwidth or bandwidth,
         access_latency="200ns",
         corridor_latency="400ns",
     )
@@ -733,18 +746,22 @@ def switch_pause_scenario(*, bandwidth: str = "200Gbps", flow_bytes: int = 32_00
         payload_mtu_bytes=1000,
         switch_buffer_bytes=headroom_bytes + 3 * 4 * 1024 + 64 * 1024,
         ack_high_priority=False,
+        **network,
     )
-    launch_ns = (5, 9, 5, 9)
+    launch_ns = (5, 9)
     overlap_ns = (500, 40, 60, 80)
-    builder = OpGraphBuilder(4)
+    rank_count = 2 * leaf_count
+    builder = OpGraphBuilder(rank_count)
     calls = [
-        builder.add_collective(CollectiveKind.ALL_GATHER, 2 * flow_bytes, group)
-        for group in ((0, 2), (1, 3))
+        builder.add_collective(
+            CollectiveKind.ALL_GATHER, leaf_count * flow_bytes, tuple(range(first, rank_count, 2))
+        )
+        for first in range(2)
     ]
-    for rank in range(4):
-        before = builder.add_compute(rank, "before", gpu_lane(0), launch_ns[rank])
+    for rank in range(rank_count):
+        before = builder.add_compute(rank, "before", gpu_lane(0), launch_ns[rank % 2])
         launch = builder.add_launch(rank, "all_gather", gpu_lane(1), calls[rank % 2], [before])
-        overlap = builder.add_compute(rank, "overlap", gpu_lane(2), overlap_ns[rank], [launch])
+        overlap = builder.add_compute(rank, "overlap", gpu_lane(2), overlap_ns[rank % 4], [launch])
         wait = builder.add_wait(rank, "all_gather_wait", gpu_lane(3), [launch], [overlap])
         builder.add_compute(rank, "after", gpu_lane(4), 2, [wait])
     return SimProgram.compile(builder.build(), config)
