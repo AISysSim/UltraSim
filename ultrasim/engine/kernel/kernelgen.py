@@ -22,6 +22,7 @@ from ultrasim.engine.config.device_protocol import custom_descriptors, module_de
 _builtin_files = {
     "gpu": "dcqcn_nic",
     "roce_switch": "pfc_ecn_switch",
+    "pcie_switch": "pfc_ecn_switch",
     "nvswitch": "pfc_ecn_switch",
 }
 

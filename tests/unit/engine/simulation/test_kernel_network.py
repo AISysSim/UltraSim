@@ -21,6 +21,26 @@ def test_kernel_pfc_pauses_resume():
     assert timeline.counters["pfc_resumes"] == timeline.counters["pfc_pauses"]
 
 
+def test_kernel_pcie_switch_pauses_without_ecn():
+    # Three switches under a fourth, each uplink at half the rate of a GPU's link.
+    roce, pcie = (
+        kernel_result(
+            builders.switch_pause_scenario(
+                leaf_count=3,
+                switch_type=switch_type,
+                corridor_bandwidth="100Gbps",
+                transport_settings={"ecn_kmin_bytes": 8_000, "ecn_kmax_bytes": 8_000},
+            )
+        )
+        for switch_type in ("roce_switch", "pcie_switch")
+    )
+
+    # The backlog reaches the mark threshold, so the zero below is the switch's own.
+    assert roce.counters["ce_marked"] > 0
+    assert pcie.counters["ce_marked"] == 0
+    assert pcie.counters["pfc_pauses"] > 0
+
+
 def test_kernel_rtt_within_wire_bounds():
     timeline = kernel_result(builders.ack_burst_program(), mode="debug")
 

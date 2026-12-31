@@ -97,6 +97,15 @@ _NAME_TO_NODE_TYPE = {
         can_be_spine=True,
         reference_class="SwitchNode",
     ),
+    # No port of a reference device: it runs the ported `SwitchNode` code with the ECN mark not
+    # reached, and PFC stands in for PCIe's flow control.
+    "pcie_switch": NodeType(
+        SWITCH,
+        does_mark_ecn=False,
+        does_send_pfc=True,
+        can_be_spine=True,
+        reference_class="",
+    ),
     "nvswitch": NodeType(
         SWITCH,
         does_mark_ecn=False,
