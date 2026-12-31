@@ -40,37 +40,68 @@ def require_non_negative_integer(name: str, value: int) -> None:
 
 @dataclass(frozen=True)
 class NetDeviceKind:
-    """One net device the reference models, and the egress behaviour it owns."""
+    """One net device: its number in the device ABI and its name."""
 
     kind: int
     name: str
-    reference_class: str
-    marks_congestion: bool
 
     @property
     def type_name(self) -> str:
         return _type_name(self.name, "Device")
 
 
-# Only `SwitchNode` carries the MMU that compares an egress backlog against the ECN
-# threshold. `QbbNetDevice` on a server forwards without one, and so does
-# `NVSwitchNode`: `SwitchNotifyDequeue` (`nvswitch-node.cc:171-183`) does the MMU
-# admission bookkeeping and nothing else -- no `ShouldSendCN`, no INT hop, no PFC --
-# so the scale-up tier is lossless by assumption.
-HOST_NIC = NetDeviceKind(0, "host_nic", "QbbNetDevice", marks_congestion=False)
-FABRIC_SWITCH = NetDeviceKind(1, "fabric_switch", "SwitchNode", marks_congestion=True)
-NV_SWITCH = NetDeviceKind(2, "nv_switch", "NVSwitchNode", marks_congestion=False)
+HOST_NIC = NetDeviceKind(0, "host_nic")
+# Every built-in switch. Number 2 was a second switch device and is not used again.
+SWITCH = NetDeviceKind(1, "switch")
 # A device module of the machine's device directory (`topology.device_directory`): its node type is
 # its file's stem, its class its descriptor's.
-CUSTOM_NIC = NetDeviceKind(3, "custom_nic", "", marks_congestion=False)
-CUSTOM_SWITCH = NetDeviceKind(4, "custom_switch", "", marks_congestion=False)
-NET_DEVICE_KINDS = (HOST_NIC, FABRIC_SWITCH, NV_SWITCH, CUSTOM_NIC, CUSTOM_SWITCH)
+CUSTOM_NIC = NetDeviceKind(3, "custom_nic")
+CUSTOM_SWITCH = NetDeviceKind(4, "custom_switch")
+NET_DEVICE_KINDS = (HOST_NIC, SWITCH, CUSTOM_NIC, CUSTOM_SWITCH)
 
-_NODE_TYPE_TO_KIND = {
-    "gpu": HOST_NIC,
-    "leaf_switch": FABRIC_SWITCH,
-    "spine_switch": FABRIC_SWITCH,
-    "nvswitch": NV_SWITCH,
+
+@dataclass(frozen=True)
+class NodeType:
+    """One row of the node type table: the net device a node of the type runs, what the engine
+    asks of the node, and the reference class the type is a port of (empty where it has none).
+
+    `does_mark_ecn`: its egress compares its backlog against the ECN threshold.
+    `does_send_pfc`: its ingress is metered, and pauses the device that feeds it.
+    `can_be_spine`: the cut of a simulation over several simulator GPUs may take it as a spine.
+    """
+
+    device: NetDeviceKind
+    does_mark_ecn: bool
+    does_send_pfc: bool
+    can_be_spine: bool
+    reference_class: str
+
+
+# Only `SwitchNode` carries the MMU that compares an egress backlog against the ECN
+# threshold (`ShouldSendCN`) and sends PFC. `QbbNetDevice` on a server forwards without one,
+# and so does `NVSwitchNode`: `SwitchNotifyDequeue` (`nvswitch-node.cc:171-183`) does the MMU
+# admission bookkeeping and nothing else -- no `ShouldSendCN`, no INT hop, no PFC --
+# so the scale-up tier is lossless by assumption.
+_ROCE_SWITCH = NodeType(
+    SWITCH, does_mark_ecn=True, does_send_pfc=True, can_be_spine=True, reference_class="SwitchNode"
+)
+_NAME_TO_NODE_TYPE = {
+    "gpu": NodeType(
+        HOST_NIC,
+        does_mark_ecn=False,
+        does_send_pfc=False,
+        can_be_spine=False,
+        reference_class="QbbNetDevice",
+    ),
+    "leaf_switch": _ROCE_SWITCH,
+    "spine_switch": _ROCE_SWITCH,
+    "nvswitch": NodeType(
+        SWITCH,
+        does_mark_ecn=False,
+        does_send_pfc=False,
+        can_be_spine=False,
+        reference_class="NVSwitchNode",
+    ),
 }
 
 
@@ -107,14 +138,14 @@ def custom_descriptors(directory: str | None) -> dict[str, dict]:
     return {stem: module_descriptor(Path(directory) / f"{stem}.py") for stem in modules}
 
 
-def node_device_kinds(
+def get_node_types(
     nodes: Iterable[Mapping] = (), directory: str | None = None
-) -> dict[str, NetDeviceKind]:
-    """The net device each node type runs: the built-in types, then each custom type these nodes
-    name, its class its descriptor's in `directory`. A node's class is its module's, so a node that
-    writes one is refused."""
+) -> dict[str, NodeType]:
+    """The table row of each node type: the built-in types, then each custom type these nodes
+    name, its class its descriptor's in `directory` and its three properties off. A node's class is
+    its module's, so a node that writes one is refused."""
     descriptors = custom_descriptors(directory)
-    kinds = dict(_NODE_TYPE_TO_KIND)
+    name_to_node_type = dict(_NAME_TO_NODE_TYPE)
     for node in nodes:
         if "class" in node:
             raise ValueError(
@@ -123,31 +154,21 @@ def node_device_kinds(
             )
         # A type no file declares is the library's to refuse, by name beside the types there are.
         descriptor = descriptors.get(node["type"])
-        if descriptor is not None and node["type"] not in _NODE_TYPE_TO_KIND:
-            kinds[node["type"]] = _class_to_custom[descriptor["device_class"]]
-    return kinds
+        if descriptor is not None and node["type"] not in _NAME_TO_NODE_TYPE:
+            name_to_node_type[node["type"]] = NodeType(
+                _class_to_custom[descriptor["device_class"]],
+                does_mark_ecn=False,
+                does_send_pfc=False,
+                can_be_spine=False,
+                reference_class="",
+            )
+    return name_to_node_type
 
 
 # The link kind that carries the scale-up tier `NVSwitchNode` serves. `GetNicIdxOfQp`
 # keeps it as a second routing table, `m_rtTable_nxthop_nvswitch`, and picks it for a
 # co-resident pair; here the tier is the link kind and co-residency the declared server.
 SCALE_UP_LINK_KIND = "gpu-nvswitch"
-
-
-def net_device_kind(node_type: str) -> NetDeviceKind:
-    """The net device a declared node runs.
-
-    An unknown type is refused rather than defaulted, because the type now decides
-    whether the node marks congestion and a misspelt `nvswitch` would silently
-    become a fabric switch that does.
-    """
-    device = _NODE_TYPE_TO_KIND.get(node_type)
-    if device is None:
-        raise ValueError(
-            f"node type {node_type!r} declares no net device; expected one of "
-            f"{sorted(_NODE_TYPE_TO_KIND)}"
-        )
-    return device
 
 
 PMAX_PER_UNIT = 1_000_000

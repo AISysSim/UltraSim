@@ -351,9 +351,9 @@ std::vector<TreeChannelPart> nccl_tree_parts(int64_t protocol,
 
 // `device_protocol`'s node kinds.
 constexpr int64_t host_nic_kind = 0;
-constexpr int64_t fabric_switch_kind = 1;
-// An NVSwitch serves its ports as a fabric switch does, with no ECN and no PFC.
-constexpr int64_t nv_switch_kind = 2;
+// Every built-in switch. What tells one type from another is the node's three
+// properties (`does_node_mark_ecn`, `does_node_send_pfc`, `can_node_be_spine`).
+constexpr int64_t switch_kind = 1;
 // A custom module's NIC and switch (`topology.device_directory`), the module
 // named by the node's type.
 constexpr int64_t custom_nic_kind = 3;

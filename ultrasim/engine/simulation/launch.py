@@ -25,7 +25,6 @@ import numpy as np
 
 from ultrasim.engine.config.device_protocol import (
     DCQCN_PROTOCOL,
-    FABRIC_SWITCH,
     HOST_NIC,
     UNCONGESTED_PROTOCOL,
     TransportProtocol,
@@ -452,17 +451,18 @@ def _refuse_congestion_rules_kernel_does_not_model(program: SimProgram) -> None:
     The kernel models no drop, so a program PFC does not keep lossless would answer where the
     reference drops and look like an answer; the configuration that does run is named here
     instead (CONTEXT, "Fail loudly, never default"). A program that moves no bytes, or moves
-    them through no fabric switch, cannot drop and runs as it is; a program of registry modules
-    alone declares its own rules.
+    them through no switch that sends PFC, cannot drop and runs as it is; a program of registry
+    modules alone declares its own rules.
     """
     if program.flow_count == 0:
         return
-    if not {HOST_NIC.kind, FABRIC_SWITCH.kind} & set(program.node_device_kinds):
+    has_pfc_switch = bool(np.any(program.does_node_send_pfc))
+    if HOST_NIC.kind not in program.node_device_kinds and not has_pfc_switch:
         return
     protocol = program_protocol(program)
     if protocol is not DCQCN_PROTOCOL:
         raise KernelUnavailableError(f"this program declares {protocol.name}; {only_configuration}")
-    if FABRIC_SWITCH.kind not in program.node_device_kinds:
+    if not has_pfc_switch:
         return
     if not does_arm_pfc(program):
         raise KernelUnavailableError(f"this program arms no PFC; {only_configuration}")

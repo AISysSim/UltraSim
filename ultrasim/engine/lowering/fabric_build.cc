@@ -167,11 +167,12 @@ void traverse_destination_tier(
   }
 }
 
-// `SwitchMmu`'s per-port books. `common.h:861-868` gives a port three
-// bandwidth-delay products of headroom and starts its threshold shift at the
-// declared one, halving the rate until the port is no faster than a host NIC,
-// which is the first rank's own port. NVLS's virtual links (physical index past
-// the declared links) stand for the reduce engine, not a port.
+// `SwitchMmu`'s per-port books, kept for a node that sends PFC.
+// `common.h:861-868` gives a port three bandwidth-delay products of headroom
+// and starts its threshold shift at the declared one, halving the rate until
+// the port is no faster than a host NIC, which is the first rank's own port.
+// NVLS's virtual links (physical index past the declared links) stand for the
+// reduce engine, not a port.
 void resolve_switch_memory(FabricStore& fabric, const FabricSettings& settings,
                            int64_t declared_link_count) {
   const int64_t link_count = static_cast<int64_t>(fabric.link_source.size());
@@ -197,8 +198,8 @@ void resolve_switch_memory(FabricStore& fabric, const FabricSettings& settings,
     const int64_t node = fabric.link_destination[static_cast<size_t>(link)];
     const bool virtual_link =
         fabric.link_physical[static_cast<size_t>(link)] >= declared_link_count;
-    if (virtual_link || fabric.node_kinds[static_cast<size_t>(node)] !=
-                            settings.fabric_switch_kind) {
+    if (virtual_link ||
+        fabric.does_node_send_pfc[static_cast<size_t>(node)] == 0) {
       headroom_bytes[link] = -1;
       shift[link] = -1;
       continue;
@@ -218,8 +219,7 @@ void resolve_switch_memory(FabricStore& fabric, const FabricSettings& settings,
     headroom_of_node[static_cast<size_t>(node)] += headroom_bytes[link];
   }
   for (int64_t node = 0; node < fabric.node_count; ++node) {
-    if (fabric.node_kinds[static_cast<size_t>(node)] !=
-        settings.fabric_switch_kind) {
+    if (fabric.does_node_send_pfc[static_cast<size_t>(node)] == 0) {
       continue;
     }
     budget[node] = settings.switch_buffer_bytes -
@@ -234,13 +234,79 @@ void resolve_switch_memory(FabricStore& fabric, const FabricSettings& settings,
 // k's first declared scale-up link (wire delay, scale-up flag) to that link's
 // other end at n x its bandwidth, since it stands for the switch's reduce
 // engine, which ingests all n ports at once; it takes the participant's node
-// kind and mark and its server.
+// kind, its three properties and its server.
 struct ExtendedTopology {
   std::vector<int64_t> link_source_id, link_destination_id, link_bandwidth;
   std::vector<int64_t> link_wire_delay_ns, link_scale_up;
-  std::vector<int64_t> node_id, node_kind, node_mark, rank_node_id, rank_server;
+  std::vector<int64_t> node_id, node_kind, rank_node_id, rank_server;
+  std::vector<int64_t> does_node_mark_ecn, does_node_send_pfc;
+  std::vector<int64_t> can_node_be_spine;
   Topology view;
 };
+
+std::string format_id_list(std::vector<int64_t> ids) {
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+  std::string text = "[";
+  for (size_t index = 0; index < ids.size(); ++index) {
+    text += (index ? ", " : "") + std::to_string(ids[index]);
+  }
+  return text + "]";
+}
+
+// The sim image pairs the ports of a NIC node through its one scale-up link,
+// so a scale-up link between two switches or a NIC node on two of them is
+// refused, not resolved. A link whose end no node declares is `build_fabric`'s
+// to refuse.
+bool refuse_unpaired_scale_up_links(Lowering& out, const Topology& declared) {
+  std::unordered_map<int64_t, int64_t> id_to_slot;
+  for (int64_t slot = 0; slot < declared.node_count; ++slot) {
+    id_to_slot[declared.node_id[slot]] = slot;
+  }
+  std::vector<int64_t> scale_up_link_counts(
+      static_cast<size_t>(declared.node_count), 0);
+  std::vector<int64_t> switch_link_sources;
+  for (int64_t link = 0; link < declared.link_count; ++link) {
+    if (declared.link_scale_up[link] == 0) {
+      continue;
+    }
+    const auto source = id_to_slot.find(declared.link_source_id[link]);
+    const auto destination =
+        id_to_slot.find(declared.link_destination_id[link]);
+    if (source == id_to_slot.end() || destination == id_to_slot.end()) {
+      continue;
+    }
+    const bool is_source_nic = is_nic_kind(declared.node_kind[source->second]);
+    const bool is_destination_nic =
+        is_nic_kind(declared.node_kind[destination->second]);
+    if (!is_source_nic && !is_destination_nic) {
+      switch_link_sources.push_back(declared.link_source_id[link]);
+    }
+    if (is_source_nic) {
+      scale_up_link_counts[static_cast<size_t>(source->second)] += 1;
+    }
+    if (is_destination_nic) {
+      scale_up_link_counts[static_cast<size_t>(destination->second)] += 1;
+    }
+  }
+  if (!switch_link_sources.empty()) {
+    return out.refuse(RAISE_PROGRAM_ERROR,
+                      "a scale-up link must not join two switches: " +
+                          format_id_list(std::move(switch_link_sources)));
+  }
+  std::vector<int64_t> crowded;
+  for (int64_t slot = 0; slot < declared.node_count; ++slot) {
+    if (scale_up_link_counts[static_cast<size_t>(slot)] > 1) {
+      crowded.push_back(declared.node_id[slot]);
+    }
+  }
+  if (!crowded.empty()) {
+    return out.refuse(RAISE_PROGRAM_ERROR,
+                      "a node must declare at most one scale-up link: " +
+                          format_id_list(std::move(crowded)));
+  }
+  return true;
+}
 
 bool extend_with_virtual_nics(Lowering& out, const Topology& declared,
                               ExtendedTopology& extended) {
@@ -256,7 +322,12 @@ bool extend_with_virtual_nics(Lowering& out, const Topology& declared,
   extended.link_scale_up = copy(declared.link_scale_up, declared.link_count);
   extended.node_id = copy(declared.node_id, declared.node_count);
   extended.node_kind = copy(declared.node_kind, declared.node_count);
-  extended.node_mark = copy(declared.node_mark, declared.node_count);
+  extended.does_node_mark_ecn =
+      copy(declared.does_node_mark_ecn, declared.node_count);
+  extended.does_node_send_pfc =
+      copy(declared.does_node_send_pfc, declared.node_count);
+  extended.can_node_be_spine =
+      copy(declared.can_node_be_spine, declared.node_count);
   extended.rank_node_id = copy(declared.rank_node_id, declared.world_size);
   extended.rank_server = copy(declared.rank_server, declared.world_size);
   int64_t next_id = 0;
@@ -312,7 +383,12 @@ bool extend_with_virtual_nics(Lowering& out, const Topology& declared,
     extended.link_scale_up.push_back(declared.link_scale_up[first_link]);
     extended.node_id.push_back(virtual_id);
     extended.node_kind.push_back(declared.node_kind[participant_slot]);
-    extended.node_mark.push_back(declared.node_mark[participant_slot]);
+    extended.does_node_mark_ecn.push_back(
+        declared.does_node_mark_ecn[participant_slot]);
+    extended.does_node_send_pfc.push_back(
+        declared.does_node_send_pfc[participant_slot]);
+    extended.can_node_be_spine.push_back(
+        declared.can_node_be_spine[participant_slot]);
     extended.rank_node_id.push_back(virtual_id);
     extended.rank_server.push_back(declared.rank_server[participant]);
   }
@@ -325,7 +401,9 @@ bool extend_with_virtual_nics(Lowering& out, const Topology& declared,
   view.link_count = static_cast<int64_t>(extended.link_source_id.size());
   view.node_id = extended.node_id.data();
   view.node_kind = extended.node_kind.data();
-  view.node_mark = extended.node_mark.data();
+  view.does_node_mark_ecn = extended.does_node_mark_ecn.data();
+  view.does_node_send_pfc = extended.does_node_send_pfc.data();
+  view.can_node_be_spine = extended.can_node_be_spine.data();
   view.node_count = static_cast<int64_t>(extended.node_id.size());
   view.rank_node_id = extended.rank_node_id.data();
   view.rank_server = extended.rank_server.data();
@@ -342,6 +420,9 @@ bool build_fabric(Lowering& out, const Topology& declared,
                   const FabricSettings& settings) {
   FabricStore& fabric = out.fabric_store;
   ExtendedTopology extended;
+  if (!refuse_unpaired_scale_up_links(out, declared)) {
+    return false;
+  }
   const bool has_virtual_nics = !out.nvls_virtual_participants.empty();
   if (has_virtual_nics && !extend_with_virtual_nics(out, declared, extended)) {
     return false;
@@ -398,7 +479,9 @@ bool build_fabric(Lowering& out, const Topology& declared,
   }
 
   fabric.node_kinds.assign(static_cast<size_t>(fabric.node_count), 0);
-  fabric.node_marks.assign(static_cast<size_t>(fabric.node_count), 0);
+  fabric.does_node_mark_ecn.assign(static_cast<size_t>(fabric.node_count), 0);
+  fabric.does_node_send_pfc.assign(static_cast<size_t>(fabric.node_count), 0);
+  fabric.can_node_be_spine.assign(static_cast<size_t>(fabric.node_count), 0);
   std::vector<int64_t> index_of_slot(static_cast<size_t>(topology.node_count),
                                      -1);
   for (const auto& entry : index_of_id) {
@@ -410,8 +493,12 @@ bool build_fabric(Lowering& out, const Topology& declared,
     index_of_slot[static_cast<size_t>(found->second)] = entry.second;
     fabric.node_kinds[static_cast<size_t>(entry.second)] =
         topology.node_kind[found->second];
-    fabric.node_marks[static_cast<size_t>(entry.second)] =
-        topology.node_mark[found->second];
+    fabric.does_node_mark_ecn[static_cast<size_t>(entry.second)] =
+        topology.does_node_mark_ecn[found->second];
+    fabric.does_node_send_pfc[static_cast<size_t>(entry.second)] =
+        topology.does_node_send_pfc[found->second];
+    fabric.can_node_be_spine[static_cast<size_t>(entry.second)] =
+        topology.can_node_be_spine[found->second];
   }
 
   // `RoutingTable`'s own adjacency, in link declaration order, which is the
@@ -557,7 +644,9 @@ Fabric fabric_view(const Lowering& out) {
   fabric.link_gap = store.link_gap.data();
   fabric.link_scale_up = store.link_scale_up.data();
   fabric.link_count = static_cast<int64_t>(store.link_source.size());
-  fabric.node_marks = store.node_marks.data();
+  fabric.does_node_mark_ecn = store.does_node_mark_ecn.data();
+  fabric.does_node_send_pfc = store.does_node_send_pfc.data();
+  fabric.can_node_be_spine = store.can_node_be_spine.data();
   fabric.node_kinds = store.node_kinds.data();
   fabric.node_count = store.node_count;
   fabric.nexthop_offsets = store.nexthop_offsets.data();

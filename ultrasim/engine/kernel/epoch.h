@@ -47,7 +47,7 @@ struct alignas(8) Link {
   // `pool_words` words at `pool_first` in `GlobalState::queue_pool`, and its chunk ring of
   // 64 `pool_words` slots at `queue_first` in `GlobalState::queue_chunks`.
   int64_t queue_first, pool_first, pool_words;
-  int64_t marks_ecn;        // a fabric switch's egress; NIC and NVSwitch do not
+  int64_t marks_ecn;        // the egress of a switch that marks ECN
   // PFC at the switch ingress it fills (`SwitchMmu`): its threshold t0 and headroom, the link
   // its pause frames ride back on and what that link charges a pause frame, and its byte events'
   // run in `GlobalState::pfc_events`: its own `event_capacity`, then chunks of its destination

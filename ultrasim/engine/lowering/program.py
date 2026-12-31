@@ -21,12 +21,7 @@ from dataclasses import dataclass, field, fields
 import numpy as np
 
 from ultrasim.engine.config.collective import MEMBUS_TICK_NS, NCCL_PROTOCOL_MAX_BYTES
-from ultrasim.engine.config.device_protocol import (
-    FABRIC_SWITCH,
-    NV_SWITCH,
-    CongestionRule,
-    build_congestion_rule,
-)
+from ultrasim.engine.config.device_protocol import CongestionRule, build_congestion_rule
 from ultrasim.engine.config.physical_topology import (
     PhysicalTopologyDocument,
     resolve_physical_topology,
@@ -106,10 +101,12 @@ class SimProgram:
     # is a link sequence indexed by its own identity, so a hop is a table read
     # rather than a topology search.
     node_count: int = 0
-    # The net device each node runs, as the device ABI's kind index. Only the
-    # fabric switch carries the MMU that marks, so the egress site reads this
-    # rather than comparing a node id against the world size.
+    # The net device each node runs, as the device ABI's kind index.
     node_device_kinds: np.ndarray = ()
+    # What each node's type declares, 0 or 1 a node: whether its egress marks ECN, and
+    # whether its ingress sends PFC.
+    does_node_mark_ecn: np.ndarray = ()
+    does_node_send_pfc: np.ndarray = ()
     routes: Csr = Csr((), ())
     # Each route's own first link, which the lowering knows and the kernel would otherwise
     # re-derive on every send.
@@ -237,12 +234,7 @@ class SimProgram:
                 "the node set must contain every rank: "
                 f"node_count={self.node_count}, world_size={self.world_size}"
             )
-        if len(self.node_device_kinds) != self.node_count:
-            raise ProgramError(
-                "every node must declare the net device it runs: "
-                f"{len(self.node_device_kinds)} kinds over "
-                f"{self.node_count} nodes"
-            )
+        self._check_node_columns()
         if self.payload_mtu_bytes < 1:
             raise ProgramError("a flow needs a positive payload MTU")
         if self.data_header_bytes < 0 or self.ack_wire_bytes < 1:
@@ -252,25 +244,20 @@ class SimProgram:
             raise ProgramError("route offsets do not cover one route per flow direction")
         if len(self.route_first_links) != expected_routes:
             raise ProgramError("route first links must name one link per route")
-        self._validate_scale_up()
 
-    def _validate_scale_up(self) -> None:
-        """The sim image pairs a GPU's ports through its one NVSwitch, so a chain of
-        NVSwitches or a node on two of them is refused rather than resolved."""
-        kinds = np.asarray(self.node_device_kinds, dtype=np.int64)
-        sources = _row_column(self.directed_links, "source_node")
-        destinations = _row_column(self.directed_links, "destination_node")
-        climbers = sources[kinds[destinations] == NV_SWITCH.kind]
-        nested = climbers[kinds[climbers] == NV_SWITCH.kind]
-        if nested.size:
+    def _check_node_columns(self) -> None:
+        if len(self.node_device_kinds) != self.node_count:
             raise ProgramError(
-                "a scale-up link must not leave an NVSwitch: " f"{sorted(set(nested.tolist()))}"
+                "every node must declare the net device it runs: "
+                f"{len(self.node_device_kinds)} kinds over "
+                f"{self.node_count} nodes"
             )
-        crowded, counts = np.unique(climbers, return_counts=True)
-        if (counts > 1).any():
-            raise ProgramError(
-                "a node must declare at most one scale-up link: " f"{crowded[counts > 1].tolist()}"
-            )
+        for name in ("does_node_mark_ecn", "does_node_send_pfc"):
+            if len(getattr(self, name)) != self.node_count:
+                raise ProgramError(
+                    f"every node must declare {name}: {len(getattr(self, name))} values over "
+                    f"{self.node_count} nodes"
+                )
 
     def route(self, route_index: int) -> tuple[int, ...]:
         return self.routes.row(route_index)
@@ -463,6 +450,8 @@ def _assembled_program(
         directed_links=directed_links,
         node_count=scalars[library.NODE_COUNT],
         node_device_kinds=node_device_kinds,
+        does_node_mark_ecn=lowered.section(library.DOES_NODE_MARK_ECN),
+        does_node_send_pfc=lowered.section(library.DOES_NODE_SEND_PFC),
         routes=Csr(route_offsets, route_links),
         route_first_links=route_links[route_offsets[:-1]],
         nexthops=Csr(
@@ -750,7 +739,6 @@ def _topology_columns(
             config.switch_buffer_bytes,
             config.switch_reserve_bytes,
             config.pfc_threshold_shift,
-            FABRIC_SWITCH.kind,
         ],
         dtype=np.int64,
     )

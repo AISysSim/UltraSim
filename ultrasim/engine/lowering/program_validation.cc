@@ -200,10 +200,12 @@ bool refuse_disagreeing_flow_rates(Lowering& out, const Config& config) {
 bool refuse_what_built_in_modules_do_not_run(Lowering& out,
                                              const Config& config) {
   bool has_dcqcn_nic = false;
-  bool has_pfc_ecn_switch = false;
+  bool has_pfc_switch = false;
   for (const int64_t kind : out.fabric_store.node_kinds) {
-    has_dcqcn_nic = has_dcqcn_nic || kind == 0;
-    has_pfc_ecn_switch = has_pfc_ecn_switch || kind == 1;
+    has_dcqcn_nic = has_dcqcn_nic || kind == host_nic_kind;
+  }
+  for (const int64_t does_send_pfc : out.fabric_store.does_node_send_pfc) {
+    has_pfc_switch = has_pfc_switch || does_send_pfc != 0;
   }
   if (has_dcqcn_nic && config.data_header_bytes != 52) {
     return out.refuse(
@@ -212,7 +214,7 @@ bool refuse_what_built_in_modules_do_not_run(Lowering& out,
             " is refused: DcqcnNic's packet profile requires "
             "data_header_bytes=52");
   }
-  if ((has_dcqcn_nic || has_pfc_ecn_switch) && !config.pfc_enabled) {
+  if ((has_dcqcn_nic || has_pfc_switch) && !config.pfc_enabled) {
     return out.refuse(RAISE_VALUE_ERROR,
                       "pfc_enabled=False is refused: DcqcnNic / PfcEcnSwitch: "
                       "UltraSim runs only DCQCN "

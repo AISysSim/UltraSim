@@ -78,7 +78,9 @@ def _lower_fabric_entry():
         ctypes.c_int64,  # link_count
         _INT64_ARRAY,  # node_id
         _INT64_ARRAY,  # node_kind
-        _INT64_ARRAY,  # node_mark
+        _INT64_ARRAY,  # does_node_mark_ecn
+        _INT64_ARRAY,  # does_node_send_pfc
+        _INT64_ARRAY,  # can_node_be_spine
         ctypes.c_int64,  # node_count
         _INT64_ARRAY,  # rank_node_id
         _INT64_ARRAY,  # rank_server
@@ -602,6 +604,10 @@ class SimImage:
 ) = range(14, 22)
 # Each flow's source fill rate (`tf_fill`), empty when no flow has one.
 FLOW_FILL = 23
+# What each node's type declares, one 0 or 1 a node.
+DOES_NODE_MARK_ECN = 24
+DOES_NODE_SEND_PFC = 25
+CAN_NODE_BE_SPINE = 26
 
 # `SCALARS`, in order.
 (
@@ -673,7 +679,7 @@ class Lowered:
         """The declared topology's columns in; the fabric the routes read, on the handle."""
         status = np.zeros(1, dtype=np.int64)
         text = np.zeros(_ERROR_CAPACITY_BYTES, dtype=np.uint8)
-        links, nodes, ranks = columns[0:5], columns[5:8], columns[8:10]
+        links, nodes, ranks = columns[0:5], columns[5:10], columns[10:12]
         if (
             _lower_fabric_entry()(
                 self._handle,
@@ -1029,11 +1035,13 @@ def refuse_shared_queue_pairs(
     LINK_SCALE_UP,
     TOPOLOGY_NODE_ID,
     TOPOLOGY_NODE_KIND,
-    TOPOLOGY_NODE_MARK,
+    TOPOLOGY_DOES_NODE_MARK_ECN,
+    TOPOLOGY_DOES_NODE_SEND_PFC,
+    TOPOLOGY_CAN_NODE_BE_SPINE,
     SWITCH_IDS,
     GPU_IDS,
     GPU_SERVERS,
-) = range(11)
+) = range(13)
 
 EMPTY_TABLE = (_EMPTY_BYTES, 0, 0, 0)
 
