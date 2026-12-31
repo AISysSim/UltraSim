@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -1315,63 +1316,6 @@ Built build_workload(const Program& p) {
     most_charge[link] =
         std::max(link_charge_ns(p, link, wire_full), ack_charge[link]);
   }
-  auto link_frames_per_quantum = [&](int64_t quantum_ns) {
-    Column data_bound(links);
-    for (int64_t link = 0; link < links; ++link) {
-      data_bound[link] = quantum_ns / least_data[link] + 2 + zero_last[link];
-    }
-    // A NIC's 0 ns ACKs wait behind the frame on its wire and leave as it
-    // finishes, so those leaving in a quantum answer the data that arrived over
-    // the quantum and that frame.
-    auto nic_frames = [&](int64_t link) {
-      const int64_t ingress = paired_ingress[link];
-      if (ingress < 0) {
-        return data_bound[link];
-      }
-      const int64_t answered =
-          (quantum_ns + most_charge[link]) / least_data[ingress] + 2 +
-          zero_last[ingress];
-      return data_bound[link] + answered;
-    };
-    // A link whose ACKs charge time emits its frames by the least charge.
-    auto timed_frames = [&](int64_t link) {
-      return quantum_ns / std::min(ack_charge[link], least_data[link]) + 2 +
-             zero_last[link];
-    };
-    Column link_frames(links);
-    for (int64_t link = 0; link < links; ++link) {
-      const int64_t source = p.link_source[link];
-      int64_t frames = 0;
-      if (ack_charge[link] >= least_charge_ns) {
-        frames = timed_frames(link);
-      } else if (is_nic_kind(p.node_kinds[source])) {
-        frames = nic_frames(link);
-      } else {
-        // A switch's 0 ns ACKs: those a NIC answers its data with, and every
-        // frame a link from another switch arrives, where that link charges its
-        // ACKs time.
-        frames = data_bound[link];
-        for (int64_t at = into_node_first[source];
-             at < into_node_first[source + 1]; ++at) {
-          const int64_t ingress = into_node[at];
-          if (is_nic_kind(p.node_kinds[p.link_source[ingress]])) {
-            frames += nic_frames(ingress) - data_bound[ingress];
-          } else if (ack_charge[ingress] >= least_charge_ns) {
-            frames += timed_frames(ingress);
-          } else {
-            refuse("switch " + std::to_string(source) +
-                   " forwards 0 ns ACKs fed " + "by another switch over link " +
-                   std::to_string(ingress) +
-                   ", which charges them 0 ns too and so does not bound them "
-                   "per " +
-                   "quantum");
-          }
-        }
-      }
-      link_frames[link] = frames;
-    }
-    return link_frames;
-  };
   // The (ingress, egress) pairs the routes take through a node.
   std::set<std::pair<int64_t, int64_t>> routed;
   for (int64_t route = 0; route < 2 * flows; ++route) {
@@ -1380,6 +1324,81 @@ Built build_workload(const Program& p) {
       routed.insert({p.route_links[at], p.route_links[at + 1]});
     }
   }
+  auto link_frames_per_quantum = [&](int64_t quantum_ns) {
+    auto data_bound = [&](int64_t link, int64_t window_ns) {
+      return window_ns / least_data[link] + 2 + zero_last[link];
+    };
+    // A NIC's 0 ns ACKs wait behind the frame on its wire and leave as it
+    // finishes, so those leaving in a window answer the data that arrived over
+    // the window and that frame.
+    auto nic_frames = [&](int64_t link, int64_t window_ns) {
+      const int64_t ingress = paired_ingress[link];
+      if (ingress < 0) {
+        return data_bound(link, window_ns);
+      }
+      const int64_t answered =
+          (window_ns + most_charge[link]) / least_data[ingress] + 2 +
+          zero_last[ingress];
+      return data_bound(link, window_ns) + answered;
+    };
+    // A link whose ACKs charge time emits its frames by the least charge.
+    auto timed_frames = [&](int64_t link, int64_t window_ns) {
+      return window_ns / std::min(ack_charge[link], least_data[link]) + 2 +
+             zero_last[link];
+    };
+    // The links whose frames are being bounded, to find a ring of switch links
+    // that all charge their ACKs 0 ns.
+    std::set<int64_t> bounding;
+    // A switch link's bound in a window, kept: a fabric of 0 ns switch links
+    // asks for one from each link it feeds.
+    std::map<std::pair<int64_t, int64_t>, int64_t> switch_frames;
+    std::function<int64_t(int64_t, int64_t)> frames_in_window =
+        [&](int64_t link, int64_t window_ns) -> int64_t {
+      const int64_t source = p.link_source[link];
+      if (ack_charge[link] >= least_charge_ns) {
+        return timed_frames(link, window_ns);
+      }
+      if (is_nic_kind(p.node_kinds[source])) {
+        return nic_frames(link, window_ns);
+      }
+      // A switch's 0 ns ACKs: those a NIC answers its data with, and every
+      // frame a link from another switch arrives. Where that link charges its
+      // ACKs 0 ns too, its frames are those the routes bring from it to this
+      // link, over the window and the frame they wait behind on this wire.
+      const auto kept = switch_frames.find({link, window_ns});
+      if (kept != switch_frames.end()) {
+        return kept->second;
+      }
+      int64_t frames = data_bound(link, window_ns);
+      for (int64_t at = into_node_first[source];
+           at < into_node_first[source + 1]; ++at) {
+        const int64_t ingress = into_node[at];
+        if (is_nic_kind(p.node_kinds[p.link_source[ingress]])) {
+          frames +=
+              nic_frames(ingress, window_ns) - data_bound(ingress, window_ns);
+        } else if (ack_charge[ingress] >= least_charge_ns) {
+          frames += timed_frames(ingress, window_ns);
+        } else if (routed.count({ingress, link}) != 0) {
+          if (!bounding.insert(link).second) {
+            refuse("switch " + std::to_string(source) +
+                   " forwards 0 ns ACKs round a ring of switch links that all "
+                   "charge them 0 ns (link " +
+                   std::to_string(ingress) +
+                   " among them), which does not bound them per quantum");
+          }
+          frames += frames_in_window(ingress, window_ns + most_charge[link]);
+          bounding.erase(link);
+        }
+      }
+      switch_frames[{link, window_ns}] = frames;
+      return frames;
+    };
+    Column link_frames(links);
+    for (int64_t link = 0; link < links; ++link) {
+      link_frames[link] = frames_in_window(link, quantum_ns);
+    }
+    return link_frames;
+  };
   // A link into a switch whose books `SwitchMmu` resolved is metered at that
   // ingress: its reverse link, the other direction of its physical row (the
   // lowering pairs them 2p, 2p + 1), or -1.
