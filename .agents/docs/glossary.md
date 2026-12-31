@@ -44,6 +44,9 @@ messages and replies.
 | `model term` | One additive part of a simulated time, such as an op call's time, a host cost or a launch gap |
 | `sim image` | What the host builds from a simulation program (`SimImage`) and uploads once, and the kernel only reads |
 | `device module` | The model of one network device, one header beside one descriptor in a registry directory |
+| `roce_switch` | The node type of a RoCE (Ethernet) switch, which marks ECN and sends PFC: a port of ns-3 `SwitchNode` |
+| `pcie_switch` | The node type of a PCIe switch, which sends PFC in place of PCIe's hop-by-hop flow control and marks no ECN. It has no reference device |
+| `nvswitch` | The node type of an NVLink switch, which marks no ECN and sends no PFC: a port of ns-3 `NVSwitchNode` |
 | `sim image part` | The share of one GPU in a simulation that spans several GPUs of one node |
 | `epoch` | What the whole network advances by together in one round, at least one quantum |
 | `quantum` | The fixed unit of virtual time, the least link or launch latency |
