@@ -72,9 +72,12 @@ void append_range_list(std::string& out, int64_t begin, int64_t end) {
 // are no part of an operation's `predecessor_count`, which the reference
 // checks against the edges it reads. `ecn_pmax_text` is `repr()` of the curve's
 // own float, formatted in Python once rather than reproduced here: the value is
-// one scalar, not a row a program's size scales with. Returns false for a
-// program with NVLS's virtual NICs (an op past `world_size`), which the
-// reference has no device for.
+// one scalar, not a row a program's size scales with. A node of `switch_kind`
+// is the reference's `NVSwitchNode` when it marks no ECN and sends no PFC, and
+// its `SwitchNode` when it does both. Returns false for a program with NVLS's
+// virtual NICs (an op past `world_size`), which the reference has no device
+// for, and for a node of `switch_kind` with another mix of the two properties,
+// named in `node_without_device` (otherwise -1).
 bool write_scenario(
     int64_t world_size, int64_t node_count, int64_t payload_mtu_bytes,
     int64_t data_header_bytes, int64_t ack_wire_bytes,
@@ -84,17 +87,19 @@ bool write_scenario(
     int64_t ecn_kmin_bytes, int64_t ecn_kmax_bytes,
     const uint8_t* ecn_pmax_text, int64_t ecn_pmax_length,
     int64_t steps_ride_one_peer_connection, int64_t gpus_per_server,
-    int64_t nvswitch_kind, const int64_t* op_rank,
-    const int64_t* op_duration_ns, int64_t operation_count,
-    const int64_t* successor_offsets, const int64_t* successor_indices,
-    const int64_t* wait_target_offsets, const int64_t* wait_target_indices,
-    const int64_t* waiter_offsets, const int64_t* waiter_indices,
-    const int64_t* predecessor_counts, const int64_t* const* flow_columns,
-    int64_t flow_count, const int64_t* const* link_columns, int64_t link_count,
+    const int64_t* does_node_mark_ecn, const int64_t* does_node_send_pfc,
+    const int64_t* op_rank, const int64_t* op_duration_ns,
+    int64_t operation_count, const int64_t* successor_offsets,
+    const int64_t* successor_indices, const int64_t* wait_target_offsets,
+    const int64_t* wait_target_indices, const int64_t* waiter_offsets,
+    const int64_t* waiter_indices, const int64_t* predecessor_counts,
+    const int64_t* const* flow_columns, int64_t flow_count,
+    const int64_t* const* link_columns, int64_t link_count,
     const int64_t* node_device_kinds, const int64_t* nexthop_offsets,
     int64_t nexthop_offset_count, const int64_t* nexthop_indices,
     const int64_t* route_offsets, const int64_t* route_indices,
-    std::string& out) {
+    std::string& out, int64_t* node_without_device) {
+  *node_without_device = -1;
   const int64_t* tf_source = flow_columns[0];
   const int64_t* tf_destination = flow_columns[1];
   const int64_t* tf_payload = flow_columns[2];
@@ -113,6 +118,13 @@ bool write_scenario(
   const int64_t* link_physical = link_columns[4];
   for (int64_t op = 0; op < operation_count; ++op) {
     if (op_rank[op] >= world_size) {
+      return false;
+    }
+  }
+  for (int64_t node = world_size; node < node_count; ++node) {
+    if (node_device_kinds[node] == switch_kind &&
+        (does_node_mark_ecn[node] != 0) != (does_node_send_pfc[node] != 0)) {
+      *node_without_device = node;
       return false;
     }
   }
@@ -261,7 +273,8 @@ bool write_scenario(
   {
     bool first = true;
     for (int64_t node = world_size; node < node_count; ++node) {
-      if (node_device_kinds[node] != nvswitch_kind) {
+      if (node_device_kinds[node] != switch_kind ||
+          does_node_mark_ecn[node] != 0 || does_node_send_pfc[node] != 0) {
         continue;
       }
       if (!first) {
@@ -428,7 +441,8 @@ py::bytes export_ns3(
     int64_t switch_resume_offset_bytes, int64_t pfc_threshold_shift,
     int64_t ecn_kmin_bytes, int64_t ecn_kmax_bytes,
     const std::string& ecn_pmax_text, int64_t steps_ride_one_peer_connection,
-    int64_t gpus_per_server, int64_t nvswitch_kind, const Words& op_rank,
+    int64_t gpus_per_server, const Words& does_node_mark_ecn,
+    const Words& does_node_send_pfc, const Words& op_rank,
     const Words& op_duration_ns, const Table& successors,
     const Table& wait_targets, const Table& waiters,
     const Words& predecessor_counts, const std::vector<Words>& flow_columns,
@@ -438,10 +452,19 @@ py::bytes export_ns3(
     throw py::value_error(
         "an ns-3 export reads eleven flow columns and five link columns");
   }
+  // A program with no flows declares no node, whatever its columns hold.
+  if (does_node_mark_ecn.size() < node_count ||
+      does_node_send_pfc.size() < node_count ||
+      node_device_kinds.size() < node_count) {
+    throw py::value_error(
+        "an ns-3 export reads one device kind, does_node_mark_ecn and "
+        "does_node_send_pfc value a node");
+  }
   const std::vector<const int64_t*> flows = column_pointers(flow_columns);
   const std::vector<const int64_t*> links = column_pointers(link_columns);
   std::string text;
   bool written = false;
+  int64_t node_without_device = -1;
   {
     py::gil_scoped_release release;
     written = write_scenario(
@@ -451,15 +474,23 @@ py::bytes export_ns3(
         pfc_threshold_shift, ecn_kmin_bytes, ecn_kmax_bytes,
         reinterpret_cast<const uint8_t*>(ecn_pmax_text.data()),
         static_cast<int64_t>(ecn_pmax_text.size()),
-        steps_ride_one_peer_connection, gpus_per_server, nvswitch_kind,
-        op_rank.data(), op_duration_ns.data(), op_rank.size(),
-        successors.first.data(), successors.second.data(),
-        wait_targets.first.data(), wait_targets.second.data(),
-        waiters.first.data(), waiters.second.data(), predecessor_counts.data(),
-        flows.data(), flow_columns[0].size(), links.data(),
-        link_columns[0].size(), node_device_kinds.data(), nexthops.first.data(),
-        nexthops.first.size(), nexthops.second.data(), routes.first.data(),
-        routes.second.data(), text);
+        steps_ride_one_peer_connection, gpus_per_server,
+        does_node_mark_ecn.data(), does_node_send_pfc.data(), op_rank.data(),
+        op_duration_ns.data(), op_rank.size(), successors.first.data(),
+        successors.second.data(), wait_targets.first.data(),
+        wait_targets.second.data(), waiters.first.data(), waiters.second.data(),
+        predecessor_counts.data(), flows.data(), flow_columns[0].size(),
+        links.data(), link_columns[0].size(), node_device_kinds.data(),
+        nexthops.first.data(), nexthops.first.size(), nexthops.second.data(),
+        routes.first.data(), routes.second.data(), text, &node_without_device);
+  }
+  if (node_without_device >= 0) {
+    const bool does_send_pfc =
+        does_node_send_pfc.data()[node_without_device] != 0;
+    throw py::value_error("node " + std::to_string(node_without_device) +
+                          " has no ns-3 device: it " +
+                          (does_send_pfc ? "sends PFC and marks no ECN"
+                                         : "marks ECN and sends no PFC"));
   }
   if (!written) {
     throw py::value_error("an NVLS program has no ns-3 export");
@@ -480,8 +511,9 @@ void bind_ns3_export(py::module_& module) {
       py::arg("pfc_threshold_shift"), py::arg("ecn_kmin_bytes"),
       py::arg("ecn_kmax_bytes"), py::arg("ecn_pmax_text"),
       py::arg("steps_ride_one_peer_connection"), py::arg("gpus_per_server"),
-      py::arg("nvswitch_kind"), py::arg("op_rank"), py::arg("op_duration_ns"),
-      py::arg("successors"), py::arg("wait_targets"), py::arg("waiters"),
+      py::arg("does_node_mark_ecn"), py::arg("does_node_send_pfc"),
+      py::arg("op_rank"), py::arg("op_duration_ns"), py::arg("successors"),
+      py::arg("wait_targets"), py::arg("waiters"),
       py::arg("predecessor_counts"), py::arg("flow_columns"),
       py::arg("link_columns"), py::arg("node_device_kinds"),
       py::arg("nexthops"), py::arg("routes"));

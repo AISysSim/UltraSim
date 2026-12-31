@@ -79,7 +79,10 @@ struct FabricStore {
   std::vector<int64_t> link_source, link_destination, link_bandwidth;
   std::vector<int64_t> link_wire_delay_ns, link_gap, link_scale_up,
       link_physical;
-  std::vector<int64_t> node_kinds, node_marks;
+  std::vector<int64_t> node_kinds;
+  // What each node's type declares, 0 or 1 a node.
+  std::vector<int64_t> does_node_mark_ecn, does_node_send_pfc;
+  std::vector<int64_t> can_node_be_spine;
   std::vector<int64_t> nexthop_offsets, nexthop_links;
   // Per link the headroom and the threshold shift, then per node the shared
   // budget, or empty where the scenario leaves `QbbEnabled` clear.
@@ -191,7 +194,9 @@ struct Fabric {
   const int64_t* link_gap = nullptr;
   const int64_t* link_scale_up = nullptr;
   int64_t link_count = 0;
-  const int64_t* node_marks = nullptr;
+  const int64_t* does_node_mark_ecn = nullptr;
+  const int64_t* does_node_send_pfc = nullptr;
+  const int64_t* can_node_be_spine = nullptr;
   const int64_t* node_kinds = nullptr;
   int64_t node_count = 0;
   const int64_t* nexthop_offsets = nullptr;
@@ -230,7 +235,9 @@ struct Topology {
   int64_t link_count = 0;
   const int64_t* node_id = nullptr;
   const int64_t* node_kind = nullptr;
-  const int64_t* node_mark = nullptr;
+  const int64_t* does_node_mark_ecn = nullptr;
+  const int64_t* does_node_send_pfc = nullptr;
+  const int64_t* can_node_be_spine = nullptr;
   int64_t node_count = 0;
   const int64_t* rank_node_id = nullptr;
   const int64_t* rank_server = nullptr;
@@ -244,7 +251,6 @@ struct FabricSettings {
   int64_t switch_buffer_bytes = 0;
   int64_t switch_reserve_bytes = 0;
   int64_t pfc_threshold_shift = 0;
-  int64_t fabric_switch_kind = 0;
 };
 
 // operation_lowering.cc

@@ -58,15 +58,18 @@ struct Declaration {
 struct Vocabulary {
   std::vector<std::string> node_types;
   std::vector<int64_t> kinds;
-  std::vector<int64_t> marks;
+  std::vector<int64_t> does_mark_ecn, does_send_pfc, can_be_spine;
   std::string scale_up_link_kind;
 
   bool lookup_device(const std::string& type, int64_t* kind,
-                     int64_t* mark) const {
+                     int64_t* does_mark_ecn_out, int64_t* does_send_pfc_out,
+                     int64_t* can_be_spine_out) const {
     for (size_t index = 0; index < node_types.size(); ++index) {
       if (node_types[index] == type) {
         *kind = kinds[index];
-        *mark = marks[index];
+        *does_mark_ecn_out = does_mark_ecn[index];
+        *does_send_pfc_out = does_send_pfc[index];
+        *can_be_spine_out = can_be_spine[index];
         return true;
       }
     }
@@ -94,7 +97,9 @@ struct TopologyLowering {
   std::string text;
   std::vector<int64_t> link_source_id, link_destination_id, link_bandwidth;
   std::vector<int64_t> link_wire_delay_ns, link_scale_up;
-  std::vector<int64_t> node_id, node_kind, node_mark;
+  std::vector<int64_t> node_id, node_kind;
+  std::vector<int64_t> does_node_mark_ecn, does_node_send_pfc;
+  std::vector<int64_t> can_node_be_spine;
   std::vector<int64_t> switch_ids, gpu_ids, gpu_servers;
 
   bool refuse(std::string message) {
@@ -909,15 +914,20 @@ bool lower_declaration(TopologyLowering& out, const Declaration& declaration,
       return out.refuse("duplicate node id");
     }
     int64_t kind = 0;
-    int64_t mark = 0;
-    if (!vocabulary.lookup_device(node.type, &kind, &mark)) {
+    int64_t does_mark_ecn = 0;
+    int64_t does_send_pfc = 0;
+    int64_t can_be_spine = 0;
+    if (!vocabulary.lookup_device(node.type, &kind, &does_mark_ecn,
+                                  &does_send_pfc, &can_be_spine)) {
       return out.refuse("node type " + quoted(node.type) +
                         " declares no net device; expected one of " +
                         vocabulary.expected());
     }
     out.node_id.push_back(node.id);
     out.node_kind.push_back(kind);
-    out.node_mark.push_back(mark);
+    out.does_node_mark_ecn.push_back(does_mark_ecn);
+    out.does_node_send_pfc.push_back(does_send_pfc);
+    out.can_node_be_spine.push_back(can_be_spine);
     if (is_nic_kind(kind)) {
       gpu_slots.push_back(static_cast<int64_t>(slot));
     }
@@ -1017,12 +1027,16 @@ const std::vector<int64_t>* topology_section(const TopologyLowering& lowering,
     case 6:
       return &lowering.node_kind;
     case 7:
-      return &lowering.node_mark;
+      return &lowering.does_node_mark_ecn;
     case 8:
-      return &lowering.switch_ids;
+      return &lowering.does_node_send_pfc;
     case 9:
-      return &lowering.gpu_ids;
+      return &lowering.can_node_be_spine;
     case 10:
+      return &lowering.switch_ids;
+    case 11:
+      return &lowering.gpu_ids;
+    case 12:
       return &lowering.gpu_servers;
     default:
       return nullptr;
@@ -1040,7 +1054,8 @@ using Table = std::tuple<Bytes, int64_t, int64_t, int64_t>;
 // `numbers` the declaration's integers: the switch ids for an explicit
 // topology, the rank count for a single switch, and the spine count before the
 // leaf populations for a Clos. `vocabulary` is the node type names' table (one
-// field a row), their kind and mark pairs, and the scale-up link kind. A
+// field a row), four integers a type (its device number, then whether it marks
+// ECN, sends PFC and can be a spine), and the scale-up link kind. A
 // refused declaration is a `ValueError` carrying the refusal.
 std::unique_ptr<TopologyLowering> create_topology(
     int64_t kind, const Words& declared, const std::string& source,
@@ -1048,15 +1063,18 @@ std::unique_ptr<TopologyLowering> create_topology(
     const std::tuple<Bytes, int64_t, int64_t, Words, Bytes>& vocabulary_text) {
   const auto& [node_type_names, node_type_count, node_type_width,
                node_type_values, scale_up_kind] = vocabulary_text;
-  if (node_type_values.size() < 2 * node_type_count) {
-    throw py::value_error("a node type declares a kind and a mark");
+  if (node_type_values.size() < 4 * node_type_count) {
+    throw py::value_error("a node type declares a number and three properties");
   }
   Vocabulary vocabulary;
   for (int64_t index = 0; index < node_type_count; ++index) {
     vocabulary.node_types.push_back(
         table_cell(node_type_names.data(), node_type_width, 1, index, 0));
-    vocabulary.kinds.push_back(node_type_values.data()[2 * index]);
-    vocabulary.marks.push_back(node_type_values.data()[2 * index + 1]);
+    const int64_t* row = node_type_values.data() + 4 * index;
+    vocabulary.kinds.push_back(row[0]);
+    vocabulary.does_mark_ecn.push_back(row[1]);
+    vocabulary.does_send_pfc.push_back(row[2]);
+    vocabulary.can_be_spine.push_back(row[3]);
   }
   vocabulary.scale_up_link_kind.assign(
       reinterpret_cast<const char*>(scale_up_kind.data()),

@@ -9,7 +9,6 @@ import pytest
 
 from tests.builders import mesh_config
 from ultrasim import _pybind_bindings
-from ultrasim.engine.config.device_protocol import NV_SWITCH
 from ultrasim.engine.lowering.op_graph import HardwareKind, HardwareResource, OpGraphBuilder
 from ultrasim.engine.lowering.program import SimProgram
 
@@ -40,7 +39,8 @@ def _scenario(program) -> dict:
         ecn_pmax_text=b"0.2",
         steps_ride_one_peer_connection=program.steps_ride_one_peer_connection,
         gpus_per_server=1,
-        nvswitch_kind=NV_SWITCH.kind,
+        does_node_mark_ecn=program.does_node_mark_ecn,
+        does_node_send_pfc=program.does_node_send_pfc,
         op_rank=program.op_ranks,
         op_duration_ns=program.op_duration_ns,
         successors=(program.successors.offsets, program.successors.indices),

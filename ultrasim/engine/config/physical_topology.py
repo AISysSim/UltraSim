@@ -21,7 +21,7 @@ import numpy as np
 
 from ultrasim.engine.lowering import library
 
-from .device_protocol import SCALE_UP_LINK_KIND, node_device_kinds
+from .device_protocol import SCALE_UP_LINK_KIND, get_node_types
 
 
 class PhysicalNode(NamedTuple):
@@ -228,16 +228,25 @@ def resolve_physical_topology(
 
 
 def _vocabulary(nodes: tuple = (), directory: str | None = None) -> tuple:
-    """The net device each node type runs, a custom one's as its descriptor declares it, and the
-    scale-up tier's link kind.
+    """Each node type's device number and three properties (`does_mark_ecn`, `does_send_pfc`,
+    `can_be_spine`), a custom type's as its descriptor declares it, and the scale-up tier's link
+    kind.
 
     The vocabulary is `device_protocol`'s, handed over on every call, so a node type added
     there needs no second list in the library.
     """
     names, values = zip(
         *(
-            (name, (device.kind, device.marks_congestion))
-            for name, device in sorted(node_device_kinds(nodes, directory).items())
+            (
+                name,
+                (
+                    node_type.device.kind,
+                    node_type.does_mark_ecn,
+                    node_type.does_send_pfc,
+                    node_type.can_be_spine,
+                ),
+            )
+            for name, node_type in sorted(get_node_types(nodes, directory).items())
         )
     )
     encoded = np.ascontiguousarray(np.asarray(names, dtype=np.bytes_))
@@ -273,7 +282,7 @@ def _document(text: str, path: Path | None) -> PhysicalTopologyDocument:
         ),
         node_columns=tuple(
             topology.section(column)
-            for column in range(library.TOPOLOGY_NODE_ID, library.TOPOLOGY_NODE_MARK + 1)
+            for column in range(library.TOPOLOGY_NODE_ID, library.TOPOLOGY_CAN_NODE_BE_SPINE + 1)
         ),
         switch_ids=topology.section(library.SWITCH_IDS),
         gpu_ids=topology.section(library.GPU_IDS),

@@ -358,6 +358,12 @@ const std::vector<int64_t>* section_values(const Lowering& lowering,
       return &lowering.tf_queued_on_connection;
     case 23:
       return &lowering.tf_fill;
+    case 24:
+      return &lowering.fabric_store.does_node_mark_ecn;
+    case 25:
+      return &lowering.fabric_store.does_node_send_pfc;
+    case 26:
+      return &lowering.fabric_store.can_node_be_spine;
     default:
       return nullptr;
   }
@@ -424,9 +430,11 @@ extern "C" int64_t ultrasim_lower_fabric(
     const int64_t* link_destination_id, const int64_t* link_bandwidth,
     const int64_t* link_wire_delay_ns, const int64_t* link_scale_up,
     int64_t link_count, const int64_t* node_id, const int64_t* node_kind,
-    const int64_t* node_mark, int64_t node_count, const int64_t* rank_node_id,
-    const int64_t* rank_server, int64_t world_size, const int64_t* settings,
-    int64_t* status, uint8_t* error_text, int64_t error_capacity_bytes) {
+    const int64_t* does_node_mark_ecn, const int64_t* does_node_send_pfc,
+    const int64_t* can_node_be_spine, int64_t node_count,
+    const int64_t* rank_node_id, const int64_t* rank_server, int64_t world_size,
+    const int64_t* settings, int64_t* status, uint8_t* error_text,
+    int64_t error_capacity_bytes) {
   Lowering& lowering = *reinterpret_cast<Lowering*>(handle);
   Topology topology;
   topology.link_source_id = link_source_id;
@@ -437,7 +445,9 @@ extern "C" int64_t ultrasim_lower_fabric(
   topology.link_count = link_count;
   topology.node_id = node_id;
   topology.node_kind = node_kind;
-  topology.node_mark = node_mark;
+  topology.does_node_mark_ecn = does_node_mark_ecn;
+  topology.does_node_send_pfc = does_node_send_pfc;
+  topology.can_node_be_spine = can_node_be_spine;
   topology.node_count = node_count;
   topology.rank_node_id = rank_node_id;
   topology.rank_server = rank_server;
@@ -448,7 +458,6 @@ extern "C" int64_t ultrasim_lower_fabric(
   fabric_settings.switch_buffer_bytes = settings[2];
   fabric_settings.switch_reserve_bytes = settings[3];
   fabric_settings.pfc_threshold_shift = settings[4];
-  fabric_settings.fabric_switch_kind = settings[5];
   if (!build_fabric(lowering, topology, fabric_settings)) {
     report(lowering.failure, status, error_text, error_capacity_bytes);
     return -1;

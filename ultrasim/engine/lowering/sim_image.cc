@@ -51,18 +51,17 @@ struct Refusal {
 }
 
 // The device modules a fabric's node kinds declare, each as the kind it runs
-// (the built-in switch module's `fabric_switch_kind`), in the order the kernel
-// folds them: the switch modules', then the NIC modules', a class's built-in
-// before its custom one (`kernelgen` names the modules).
+// (every built-in switch runs the one module of `switch_kind`), in the order
+// the kernel folds them: the switch modules', then the NIC modules', a class's
+// built-in before its custom one (`kernelgen` names the modules).
 Column module_kind_column(const int64_t* node_kinds, int64_t nodes) {
   bool declared[5] = {};
   for (int64_t node = 0; node < nodes; ++node) {
-    declared[node_kinds[node] == nv_switch_kind ? fabric_switch_kind
-                                                : node_kinds[node]] = true;
+    declared[node_kinds[node]] = true;
   }
   Column kinds;
-  for (int64_t kind : {fabric_switch_kind, custom_switch_kind, host_nic_kind,
-                       custom_nic_kind}) {
+  for (int64_t kind :
+       {switch_kind, custom_switch_kind, host_nic_kind, custom_nic_kind}) {
     if (declared[kind]) {
       kinds.push_back(kind);
     }
@@ -710,6 +709,8 @@ struct Program {
   Column route_offsets, route_links;
   Column link_source, link_destination, link_bandwidth, link_wire, link_gap;
   Column node_kinds;
+  // What each node's type declares, 0 or 1 a node.
+  Column does_node_mark_ecn, does_node_send_pfc, can_node_be_spine;
   int64_t mtu = 0, header = 0, ack_wire = 0;
   bool ack_high_priority = true;
   bool has_congestion = false;
@@ -752,6 +753,9 @@ Program read_program(int64_t handle, const int64_t* options) {
   p.route_offsets = lowered_column(handle, 10);
   p.route_links = lowered_column(handle, 11);
   p.node_kinds = lowered_column(handle, 16);
+  p.does_node_mark_ecn = lowered_column(handle, 24);
+  p.does_node_send_pfc = lowered_column(handle, 25);
+  p.can_node_be_spine = lowered_column(handle, 26);
   p.waiter_offsets = lowered_column(handle, 20);
   p.waiter_indices = lowered_column(handle, 21);
   const Column scalars = lowered_column(handle, 14);
@@ -1090,8 +1094,7 @@ Built build_workload(const Program& p) {
         std::min(built.launch_least_ns, p.flow_latency_ns[flow]);
   }
   auto serves_as_switch = [&](int64_t node) {
-    return p.node_kinds[node] == fabric_switch_kind ||
-           p.node_kinds[node] == nv_switch_kind ||
+    return p.node_kinds[node] == switch_kind ||
            p.node_kinds[node] == custom_switch_kind;
   };
   // The lowering writes physical row r as directed links 2r and 2r + 1, so a
@@ -1381,8 +1384,7 @@ Built build_workload(const Program& p) {
   // ingress: its reverse link, the other direction of its physical row (the
   // lowering pairs them 2p, 2p + 1), or -1.
   auto metered_reverse = [&](int64_t link) -> int64_t {
-    if (!p.has_memory ||
-        p.node_kinds[p.link_destination[link]] != fabric_switch_kind ||
+    if (!p.has_memory || p.does_node_send_pfc[p.link_destination[link]] == 0 ||
         p.link_shift[link] < 0) {
       return -1;
     }
@@ -1501,7 +1503,7 @@ Built build_workload(const Program& p) {
   int64_t buffer_bytes = 0;
   for (int64_t node = 0; node < nodes && p.has_memory && buffer_bytes == 0;
        ++node) {
-    if (p.node_kinds[node] != fabric_switch_kind) {
+    if (p.does_node_send_pfc[node] == 0) {
       continue;
     }
     buffer_bytes = p.node_budget_bytes[node];
@@ -1513,8 +1515,7 @@ Built build_workload(const Program& p) {
   if (!built.port_links.empty() && buffer_bytes <= 0) {
     refuse(
         "a switch port's queue is its share of the switch buffer, and no "
-        "fabric switch "
-        "declares one");
+        "switch that sends PFC declares one");
   }
   const int64_t least_frame = std::min(p.ack_wire, least_data_wire);
   const int64_t pool_chunks =
@@ -1551,7 +1552,7 @@ Built build_workload(const Program& p) {
     row.slot_capacity = slot_capacity[link];
     const bool switch_port = serves_as_switch(row.source_node);
     row.pool_words = switch_port ? pool_words : 0;
-    row.marks_ecn = p.node_kinds[row.source_node] == fabric_switch_kind &&
+    row.marks_ecn = p.does_node_mark_ecn[row.source_node] != 0 &&
                             p.congestion.count("ecn_kmin_bytes")
                         ? 1
                         : 0;
@@ -2555,9 +2556,10 @@ struct Cut {
   Column node_part, spine;
 };
 
-// Spines are the fabric switches farthest from the GPUs, and a pod is what
-// stays connected once they are taken out, numbered by its least node. Pod i
-// goes to part i * num_gpus / pods, the j-th spine to part j mod num_gpus.
+// Spines are the switches that can be a spine farthest from the GPUs, and a pod
+// is what stays connected once they are taken out, numbered by its least node.
+// Pod i goes to part i * num_gpus / pods, the j-th spine to part j mod
+// num_gpus.
 Cut cut_by_pod(const Program& p, int64_t num_gpus) {
   const int64_t nodes = static_cast<int64_t>(p.node_kinds.size());
   std::vector<Column> next(nodes);
@@ -2585,7 +2587,7 @@ Cut cut_by_pod(const Program& p, int64_t num_gpus) {
   }
   int64_t top = 0;
   for (int64_t node = 0; node < nodes; ++node) {
-    if (p.node_kinds[node] == fabric_switch_kind) {
+    if (p.can_node_be_spine[node] != 0) {
       top = std::max(top, hops[node]);
     }
   }
@@ -2593,8 +2595,7 @@ Cut cut_by_pod(const Program& p, int64_t num_gpus) {
   cut.spine.assign(nodes, 0);
   Column spines;
   for (int64_t node = 0; node < nodes; ++node) {
-    if (top > 0 && p.node_kinds[node] == fabric_switch_kind &&
-        hops[node] == top) {
+    if (top > 0 && p.can_node_be_spine[node] != 0 && hops[node] == top) {
       cut.spine[node] = 1;
       spines.push_back(node);
     }
