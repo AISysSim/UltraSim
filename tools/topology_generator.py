@@ -165,7 +165,7 @@ def build_switch_links(spec: Spec, gpu_count: int) -> tuple[list[str], list[tupl
                     for port in range(half)
                 ]
         spine_count = aggregation_count + half * half
-        return ["leaf_switch"] * leaf_count + ["spine_switch"] * spine_count, links
+        return ["roce_switch"] * (leaf_count + spine_count), links
     leaf_count = count_leaves(spec.shape, spec.gpus_per_server, spec.sizes)
     for gpu in range(gpu_count):
         group = gpu // spec.gpus_per_server // spec.sizes["servers_per_leaf"]
@@ -179,7 +179,7 @@ def build_switch_links(spec: Spec, gpu_count: int) -> tuple[list[str], list[tupl
             ("leaf-spine", gpu_count + leaf, gpu_count + leaf_count + spine)
             for spine in range(spec.sizes["spines"])
         ]
-    return ["leaf_switch"] * leaf_count + ["spine_switch"] * spec.sizes["spines"], links
+    return ["roce_switch"] * (leaf_count + spec.sizes["spines"]), links
 
 
 def generate(spec: Spec) -> dict:

@@ -50,9 +50,9 @@ def test_leaf_spine_puts_server_on_one_leaf():
             {"id": 3, "type": "gpu", "server": 1},
             {"id": 4, "type": "nvswitch", "server": 0},
             {"id": 5, "type": "nvswitch", "server": 1},
-            {"id": 6, "type": "leaf_switch"},
-            {"id": 7, "type": "leaf_switch"},
-            {"id": 8, "type": "spine_switch"},
+            {"id": 6, "type": "roce_switch"},
+            {"id": 7, "type": "roce_switch"},
+            {"id": 8, "type": "roce_switch"},
         ],
         "switch_ids": [4, 5, 6, 7, 8],
         "links": [
@@ -74,9 +74,9 @@ def test_rail_optimized_puts_rail_on_one_leaf():
     topology = generate(parse_spec(two_servers("rail_optimized", servers_per_leaf=2)))
 
     assert topology["nodes"][4:] == [
-        {"id": 4, "type": "leaf_switch"},
-        {"id": 5, "type": "leaf_switch"},
-        {"id": 6, "type": "spine_switch"},
+        {"id": 4, "type": "roce_switch"},
+        {"id": 5, "type": "roce_switch"},
+        {"id": 6, "type": "roce_switch"},
     ]
     assert topology["links"] == [
         link(0, 4, "gpu-leaf", EDGE),

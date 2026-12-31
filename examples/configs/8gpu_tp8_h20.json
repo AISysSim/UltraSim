@@ -7,7 +7,7 @@
       "num_nodes": 1,
       "num_gpus": 8,
       "num_gpus_per_node": 8,
-      "num_leaf_switch": 1,
+      "num_roce_switch": 1,
       "num_dimensions": 1,
       "astra_ns3": {
         "node_count": 9,
@@ -84,7 +84,7 @@
         },
         {
           "id": 8,
-          "type": "leaf_switch",
+          "type": "roce_switch",
           "local_index": 0
         }
       ],

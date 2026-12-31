@@ -268,8 +268,8 @@ def clos_machine(
     leaves = (gpu_count, gpu_count + 1)
     spine = gpu_count + 2
     nodes = [{"id": gpu, "type": "gpu", "server": gpu // gpus_per_leaf} for gpu in range(gpu_count)]
-    nodes += [{"id": leaf, "type": "leaf_switch"} for leaf in leaves]
-    nodes += [{"id": spine, "type": "spine_switch"}]
+    nodes += [{"id": leaf, "type": "roce_switch"} for leaf in leaves]
+    nodes += [{"id": spine, "type": "roce_switch"}]
     links = [
         _link(gpu, leaves[gpu // gpus_per_leaf], "gpu-leaf", access_bandwidth, access_latency)
         for gpu in range(gpu_count)
@@ -300,7 +300,7 @@ def nvswitch_machine(
         {"id": nvswitch, "type": "nvswitch", "server": server}
         for server, nvswitch in enumerate(nvswitches)
     ]
-    nodes += [{"id": leaf, "type": "leaf_switch"}]
+    nodes += [{"id": leaf, "type": "roce_switch"}]
     links = [
         _link(gpu, nvswitches[gpu // gpus_per_server], "gpu-nvswitch", "3600Gbps", "200ns")
         for gpu in range(gpu_count)
@@ -336,8 +336,8 @@ def nic_machine(*, compute_capability: str = "9.0") -> dict:
         {"id": nvswitch, "type": "nvswitch", "server": server}
         for server, nvswitch in _NIC_NVSWITCHES.items()
     ]
-    nodes += [{"id": leaf, "type": "leaf_switch"} for leaf in (10, 11, 12, 13)]
-    nodes += [{"id": _NIC_SPINE, "type": "spine_switch"}]
+    nodes += [{"id": leaf, "type": "roce_switch"} for leaf in (10, 11, 12, 13)]
+    nodes += [{"id": _NIC_SPINE, "type": "roce_switch"}]
     links = [
         _link(gpu, _NIC_NVSWITCHES[gpu // 4], "gpu-nvswitch", "400Gbps", "10ns") for gpu in range(8)
     ]
@@ -409,7 +409,7 @@ def machine_profile_dir(
     units: Mapping | None = None,
     compute_capability: str = "9.0",
     gpu_link_count: int = 1,
-    leaf_switch: bool = False,
+    roce_switch: bool = False,
 ) -> Path:
     """`tmp_path`/machine_profile, a machine profile directory: its `machine.json` declares
     `gpu_count` H20 GPUs shared evenly by `server_count` servers, GPUs first, then one NVSwitch a
@@ -419,10 +419,10 @@ def machine_profile_dir(
     the three profile keys. With one server, its switch names `switch_server` as its server, none
     when None (a switch every composed copy shares, so composed servers reach each other); with
     more, each switch names its own. `units`, top-level keys written into the profile itself, such
-    as the memory units a machine profile refuses. `leaf_switch` adds one leaf switch after the
+    as the memory units a machine profile refuses. `roce_switch` adds one RoCE switch after the
     NVSwitches, every GPU linked to it (400 Gb/s, 500 ns), as a real node's machine profile has:
-    a simulation's switch ports take their buffer from a fabric switch, which an NVSwitch is not,
-    so a machine whose only switch is an NVSwitch is refused at launch."""
+    a simulation's switch ports take their buffer from a switch that sends PFC, which an NVSwitch
+    does not, so a machine whose only switch is an NVSwitch is refused at launch."""
     gpus_per_server = gpu_count // server_count
     nodes = [
         {
@@ -447,9 +447,9 @@ def machine_profile_dir(
         for gpu in range(gpu_count)
         for _ in range(gpu_link_count)
     ]
-    if leaf_switch:
+    if roce_switch:
         leaf = gpu_count + server_count
-        switches.append({"id": leaf, "type": "leaf_switch"})
+        switches.append({"id": leaf, "type": "roce_switch"})
         links += [_link(gpu, leaf, "gpu-leaf", "400Gbps", "500ns") for gpu in range(gpu_count)]
     machine = {
         "metadata": {

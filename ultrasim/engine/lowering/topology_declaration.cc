@@ -752,7 +752,7 @@ bool build_single_switch(TopologyLowering& out, int64_t rank_count,
   }
   DeclaredNode leaf;
   leaf.id = switch_id;
-  leaf.type = "leaf_switch";
+  leaf.type = "roce_switch";
   declaration->nodes.push_back(std::move(leaf));
   declaration->switch_ids.push_back(switch_id);
   return true;
@@ -801,13 +801,13 @@ bool build_clos(TopologyLowering& out, int64_t spine_count,
   for (int64_t leaf = 0; leaf < leaf_count; ++leaf) {
     DeclaredNode node;
     node.id = first_leaf + leaf;
-    node.type = "leaf_switch";
+    node.type = "roce_switch";
     declaration->nodes.push_back(std::move(node));
   }
   for (int64_t spine = 0; spine < spine_count; ++spine) {
     DeclaredNode node;
     node.id = first_spine + spine;
-    node.type = "spine_switch";
+    node.type = "roce_switch";
     declaration->nodes.push_back(std::move(node));
   }
   for (int64_t leaf = 0; leaf < leaf_count; ++leaf) {

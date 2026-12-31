@@ -83,7 +83,7 @@ def _build_machine(tmp_path) -> Path:
     return machine_profile_dir(
         tmp_path / "machine",
         gpu_count=GPU_COUNT,
-        leaf_switch=True,
+        roce_switch=True,
         compute_capability=f"{major}.{minor}",
     )
 
