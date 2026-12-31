@@ -254,9 +254,10 @@ std::string format_id_list(std::vector<int64_t> ids) {
   return text + "]";
 }
 
-// The sim image pairs the ports of a NIC node through its one scale-up link,
-// so a scale-up link between two switches or a NIC node on two of them is
-// refused, not resolved. A link whose end no node declares is `build_fabric`'s
+// The sim image pairs the ports of a NIC node through its one scale-up switch,
+// so a scale-up link between two switches or a NIC node with two scale-up
+// links to switches is refused, not resolved. A scale-up link between two NIC
+// nodes is not counted. A link whose end no node declares is `build_fabric`'s
 // to refuse.
 bool refuse_unpaired_scale_up_links(Lowering& out, const Topology& declared) {
   std::unordered_map<int64_t, int64_t> id_to_slot;
@@ -282,10 +283,10 @@ bool refuse_unpaired_scale_up_links(Lowering& out, const Topology& declared) {
     if (!is_source_nic && !is_destination_nic) {
       switch_link_sources.push_back(declared.link_source_id[link]);
     }
-    if (is_source_nic) {
+    if (is_source_nic && !is_destination_nic) {
       scale_up_link_counts[static_cast<size_t>(source->second)] += 1;
     }
-    if (is_destination_nic) {
+    if (is_destination_nic && !is_source_nic) {
       scale_up_link_counts[static_cast<size_t>(destination->second)] += 1;
     }
   }

@@ -51,7 +51,7 @@ class NetDeviceKind:
 
 
 HOST_NIC = NetDeviceKind(0, "host_nic")
-# Every built-in switch. Number 2 was a second switch device and is not used again.
+# Every built-in switch.
 SWITCH = NetDeviceKind(1, "switch")
 # A device module of the machine's device directory (`topology.device_directory`): its node type is
 # its file's stem, its class its descriptor's.

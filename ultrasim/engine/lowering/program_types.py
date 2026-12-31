@@ -255,14 +255,14 @@ class DirectedLinkDeclaration:
 class SwitchMemoryDeclaration:
     """`SwitchMmu` as the scenario declares it, resolved per port.
 
-    A fabric switch meters what its ingress ports hold against a shared buffer, and pauses
+    A switch that sends PFC meters what its ingress ports hold against a shared buffer, and pauses
     the neighbour feeding a port whose share is spent (`switch-mmu.cc:38-90`). Only
     `SwitchNode` sends the frame: `NVSwitchNode` keeps the same books and never reads them
     (`nvswitch-node.cc:99-100`), and `RdmaHw` keeps none.
 
     `headroom` and `pfc_a_shift` are per port and derived from that port's own rate and
     delay in `common.h:861-868`, so they are resolved here rather than declared. A link
-    whose far end is not a fabric switch carries -1 in both.
+    whose far end is not a switch that sends PFC carries -1 in both.
     """
 
     reserve_bytes: int

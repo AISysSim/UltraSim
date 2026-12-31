@@ -452,14 +452,6 @@ py::bytes export_ns3(
     throw py::value_error(
         "an ns-3 export reads eleven flow columns and five link columns");
   }
-  // A program with no flows declares no node, whatever its columns hold.
-  if (does_node_mark_ecn.size() < node_count ||
-      does_node_send_pfc.size() < node_count ||
-      node_device_kinds.size() < node_count) {
-    throw py::value_error(
-        "an ns-3 export reads one device kind, does_node_mark_ecn and "
-        "does_node_send_pfc value a node");
-  }
   const std::vector<const int64_t*> flows = column_pointers(flow_columns);
   const std::vector<const int64_t*> links = column_pointers(link_columns);
   std::string text;
