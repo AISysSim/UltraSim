@@ -41,13 +41,27 @@ hardware:
 | Field | Type | Description |
 | --- | --- | --- |
 | `nodes[].id` | integer | The node's id. |
-| `nodes[].type` | string | `gpu`, `nvswitch` or `roce_switch`. |
+| `nodes[].type` | string | `gpu`, `roce_switch`, `pcie_switch` or `nvswitch`. |
 | `nodes[].server` | integer | For a `gpu` node, its server. |
 | `switch_ids` | list of integers | The ids of all switch nodes. |
 | `links[].src`, `links[].dst` | integer | The ids of the two nodes that the link connects. |
 | `links[].kind` | string | `gpu-nvswitch` for a scale-up link. Another value is a label only. |
 | `links[].bandwidth` | string | The link's rate, in `Kbps`, `Mbps`, `Gbps` or `Tbps`. |
 | `links[].latency` | string | The link's delay, in `ns`, `us`, `ms` or `s`. |
+
+| Node type | What it is |
+| --- | --- |
+| `gpu` | A GPU, which runs one rank. |
+| `roce_switch` | A RoCE (Ethernet) switch, a port of ns-3 `SwitchNode`. It marks ECN and sends PFC. |
+| `pcie_switch` | A PCIe switch that sends PFC and marks no ECN. It has no reference device and is not measured against a real execution, so UltraSim makes no fidelity claim for it. |
+| `nvswitch` | An NVLink switch, a port of ns-3 `NVSwitchNode`. It marks no ECN and sends no PFC. |
+
+A switch's links, not its type, give its position, such as leaf or spine.
+
+On a `pcie_switch`, PFC stands in for the hop-by-hop flow control of PCIe. Its links carry any `kind` except
+`gpu-nvswitch`. A profile with PCIe switches must not set `nccl_channels`, because the NCCL tuner models NVLink and
+refuses a machine with no scale-up link. The ns-3 export refuses a machine that holds a `pcie_switch`. If PCIe switches
+reach each other through the CPU root complex, declare one more `pcie_switch` node for the root complex.
 
 The `gpu` nodes are the ranks, in the order of the list. A switch with several next hops chooses one for each flow
 with an ECMP hash.
