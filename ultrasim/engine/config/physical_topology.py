@@ -142,7 +142,7 @@ class PhysicalTopologyDocument:
     """One validated topology: its provenance, and the fabric's columns.
 
     The columns are the library's own answer, in the order `ultrasim_lower_fabric` takes
-    them: the five link columns, then the three node columns.
+    them: the five link columns, then the five node columns.
     """
 
     path: Path | None
